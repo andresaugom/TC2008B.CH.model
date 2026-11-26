@@ -3,7 +3,7 @@ name = "electoral"
 version = "0.1.0"
 description = "Mesa model of a single INE polling station (TC2008B challenge)"
 requires-python = ">=3.12"
-dependencies = ["mesa>=3.0"]
+dependencies = ["mesa>=3.0", "numpy>=1.26", "scipy>=1.11"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]

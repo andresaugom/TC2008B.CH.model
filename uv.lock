@@ -37,6 +37,8 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "mesa" },
+    { name = "numpy" },
+    { name = "scipy" },
 ]
 
 [package.dev-dependencies]
@@ -46,7 +48,11 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mesa", specifier = ">=3.0" }]
+requires-dist = [
+    { name = "mesa", specifier = ">=3.0" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "scipy", specifier = ">=1.11" },
+]
 
 [package.metadata.requires-dev]
 dev = [

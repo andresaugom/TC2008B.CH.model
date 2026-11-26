@@ -20,7 +20,7 @@ Context document for the repo. It records what is known about the class challeng
 
 ## 2. Core simulation (provided baseline)
 
-`baseline.py` is a pure discrete-event simulation (`heapq` event queue, integer minutes). It currently covers: voter arrival, nominal-list verification, booth (*mampara*), and the ballot box (*urna*). It does not use Mesa; the Mesa port is the `electoral/` package, checked against this script by `tests/test_baseline_parity.py`.
+`baseline.py` is a pure discrete-event simulation (`heapq` event queue, integer minutes). It currently covers: voter arrival, nominal-list verification, booth (*mampara*), and the ballot box (*urna*). It does not use Mesa; the Mesa model is the `electoral/` package, checked against this script statistically by `tests/test_baseline_regression.py`.
 
 ### Voter flow
 
@@ -58,7 +58,7 @@ Per-voter time in the station, average time, votes per party, winning party.
 - The "average time" divides by N and counts abandoned and invalid-document voters (their time is exit minus arrival). Whether the average should cover only voters who completed the process is **[Open]**.
 - The abandonment threshold uses only the verification queue length, and only at arrival. Abandonment while waiting in later queues is not modeled. **[Open]**
 - The document check happens at the booth stage, although the narrative suggests it belongs to verification. **[Open]**
-- Mesa schedulers are tick-based, while the baseline is event-driven. **[Closed, see section 5]** The event queue is kept inside a Mesa `Model`; one `step()` = one simulated minute.
+- Mesa schedulers are tick-based, while the baseline is event-driven. **[Closed, see section 5]** Time-stepped model, one `step()` = one simulated second.
 
 ## 3. Suggested architecture (from course presentation) **[Suggested]**
 
@@ -72,8 +72,8 @@ The slide, "Proposed Challenge Architecture", shows two independent pipelines jo
 
 Design implications to settle:
 
-- The suggested flow is pull-based (Unity polls with GET). The baseline code comment asks that every event be communicated to Unity. **[Closed, see section 5]** The model keeps an event log with sequence numbers and the API replays it with `?after=<seq>`.
-- The API schema (voters, resources, queues, clock). **[Closed, provisional, see section 5 and the API repo README]**
+- The suggested flow is pull-based (Unity polls with GET). The baseline code comment asks that every event be communicated to Unity. **[Closed, see section 5]** The model keeps an event log with sequence numbers and the API replays it with `?since=<seq>`.
+- The API schema (voters, resources, queues, clock). **[Closed, provisional, see section 5 and `docs/data-contract.md` in the API repo]**
 
 ## 4. Earthquake extension (in the current baseline file)
 
@@ -81,16 +81,18 @@ Design implications to settle:
 
 ## 5. Decisions taken in the implementation **[Provisional, change when the teacher answers]**
 
-All reversible. Each one only fills an open question with the least surprising default.
+All reversible. The full design is `SIMULATION_SPEC.md` (in the API repo); this section records what
+was decided from its open items.
 
-- **Engine:** event queue (heapq, integer minutes) kept as is, wrapped in a Mesa `Model`; `step()` advances one minute and processes the events due. The same seed gives the same run as the teacher's script (checked by `tests/test_baseline_parity.py`, with and without earthquake).
-- **Agents (open Q1):** only voters are Mesa agents. Verifiers, booths and the urn are model state, shown to the frontend as slots.
-- **Clock (open Q2):** the client drives it with `POST /simulations/<id>/step`. No server-side autoplay.
-- **Event log:** every relevant change is an entry with an increasing `seq`, stable `type` codes (English, snake_case) and the baseline's Spanish `message`. The party chosen is deliberately not in the log (ballot secrecy); it only appears in aggregate results.
-- **Verifier choice:** `verifier_policy` = `first` (baseline, default) or `random`.
-- **Metrics (open Q4):** baseline average over all voters is kept as `average_minutes_all`; `average_minutes_completed` is added alongside, so either definition can be chosen later without changing the model.
-- **Parameters (open Q5):** all baseline values are fields of `Config` and can be overridden per simulation through the API.
-- **Baseline modeling notes in section 2** are kept as given (open Q8), except that none of them is hard-wired.
+- **Engine (supersedes the earlier heapq wrapper):** time-stepped Mesa model, 1 tick = 1 simulated second. The baseline's heapq core is no longer used; `baseline.py` stays as the reference for a statistical regression test (scenario `S0_baseline`).
+- **Agents (open Q1):** voters and servers (verifiers, booths, urn) are Mesa agents.
+- **Clock (open Q2):** the client drives it with `POST /sim/step`. No server-side autoplay.
+- **Event log:** every relevant change is an entry with a gapless `seq` and a stable `type` code. The party chosen is never in the log (ballot secrecy); it only appears as an aggregate tally once the station has finished.
+- **Urn:** default is `ballot_deposit` (Uniform 0.25-1.0 min); the baseline's 4-10 min urn saturates (utilization above 2) and is scenario `S0_baseline`.
+- **Metrics (open Q4):** the spec's section 6 set, including both averages (voters who voted, and all voters as in the baseline).
+- **Parameters (open Q5):** every parameter is a `Config` field and can be overridden per reset.
+- **Earthquake extension (section 4):** ported to the time-stepped model, off by default (`p_earthquake_per_minute = 0`); scenario `S6_earthquake` turns it on. Not part of `SIMULATION_SPEC.md`, so it is an addition to it.
+- **Placeholders to calibrate:** opening hours, priority attribute probabilities (the three extra criteria are pregnant, with infant, polling official), gamma/beta parameters, abandonment thresholds.
 
 ## 6. Open questions for the teacher
 

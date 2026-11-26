@@ -1,23 +1,33 @@
-"""Polling-station model.
+"""Polling-station model (SIMULATION_SPEC.md): time-stepped Mesa model, 1 tick = 1 simulated second.
 
-Design: the teacher's discrete-event logic (heapq of timestamped events, integer minutes) lives
-inside a Mesa ``Model``. One ``step()`` advances the clock one minute and processes every event
-due in that minute, so the Mesa step is the simulation tick and the logic matches the baseline
-exactly (same RNG draw order, so a given seed gives the same run).
+Order of work inside a tick is fixed, for determinism:
 
-Every relevant state change is appended to ``model.log`` with a monotonically increasing ``seq``,
-so a polling client can ask "what happened after seq N" and never miss a transient change.
+0. external events: the earthquake, the reopening, evacuees coming back,
+1. service completions (verifiers, then booths, then the urn),
+2. arrivals scheduled for this tick: collision resolution by priority, then the abandonment
+   decision,
+3. assignment of waiting voters to free resources (verification, booths, urn),
+4. metric sampling and the close / finish check.
+
+Randomness: one master seed, split into independent numpy streams for arrivals, voter attributes,
+service times and decisions, so changing one component does not reshuffle the others.
+
+Every relevant change is appended to ``model.log`` with a gapless, increasing ``seq`` so a polling
+client can ask "what happened after seq N" and never miss a transient change. A voter's vote is
+never in the log or the snapshot (ballot secrecy); only ``tally()`` exposes totals.
 """
 
-import heapq
 import random
 from collections import deque
 
 import mesa
+import numpy as np
 
 from . import agents as A
-from .agents import Voter
-from .config import Config
+from .agents import Server, Voter
+from .config import TICKS_PER_MIN, Config
+
+STAGES = ("verification", "booth", "urn")
 
 
 class ElectionModel(mesa.Model):
@@ -28,55 +38,104 @@ class ElectionModel(mesa.Model):
         self.seed = seed
         self.config = config or Config()
         self.config.validate()
+        cfg = self.config
+
+        streams = [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(5)]
+        self.rng_arrivals, self.rng_attrs, self.rng_service, self.rng_decisions = streams[:4]
+        self.rng_events = streams[4]
 
         self.clock = 0
-        self.running = True
-        self.station_open = True
+        self.running = True  # Mesa's flag; False once the station has finished
+        self.closed = False  # no more arrivals will happen
+        self.finished = False  # closed and the station is empty
+        self.station_open = True  # False while closed by the earthquake
         self.log: list[dict] = []
 
-        self._heap: list[tuple] = []
-        self._counter = 0
+        self.verifiers = [
+            Server(self, "verifier", i) for i in range(cfg.resources["verifiers"]["count"])
+        ]
+        self.booths = [Server(self, "booth", i) for i in range(cfg.resources["booths"]["count"])]
+        self.urns = [Server(self, "urn", i) for i in range(cfg.resources["urn"]["count"])]
+        self.servers = {"verification": self.verifiers, "booth": self.booths, "urn": self.urns}
+        self.queues = {s: deque() for s in STAGES}
+        self._service = {
+            s: cfg.service_distribution(r)
+            for s, r in zip(STAGES, ("verifiers", "booths", "urn"), strict=True)
+        }
 
-        self.verifiers: list[Voter | None] = [None] * self.config.n_verifiers
-        self.booths: list[Voter | None] = [None] * self.config.n_booths
-        self.urn_voter: Voter | None = None
-        self.queues = {"verification": deque(), "booth": deque(), "urn": deque()}
-
-        self.voters = [Voter(self, i + 1) for i in range(self.config.n_voters)]
-        self._schedule_arrivals_and_earthquake()
-
-    # ------------------------------------------------------------------ scheduling
-
-    def _schedule(self, t, kind, voter=None, resource=-1):
-        self._counter += 1
-        if voter is not None:
-            voter.event_token = self._counter
-        heapq.heappush(self._heap, (t, self._counter, kind, voter, resource))
-
-    def _schedule_arrivals_and_earthquake(self):
-        cfg = self.config
-        t = 0
+        self.voters = self._create_voters()
+        self._arrivals: dict[int, list[Voter]] = {}
         for v in self.voters:
-            t += self.random.randint(*cfg.arrival_range)
-            self._schedule(t, "arrival", v)
-        # At most one earthquake: tested once per minute of the working day
-        for minute in range(1, t + 60 + 1):
-            if self.random.random() < cfg.p_earthquake_per_minute:
-                self._schedule(minute, "earthquake")
-                break
+            self._arrivals.setdefault(v.arrival_tick, []).append(v)
+        self._arrival_ticks = sorted(self._arrivals)
+        self._next_arrival = 0
+
+        # metric accumulators (sampled once per tick, after assignment)
+        self.samples = 0
+        self.queue_area = dict.fromkeys(STAGES, 0)
+        self.queue_max = dict.fromkeys(STAGES, 0)
+        self.collision_groups = 0
+        self.tied_voters = 0
+        self.waits = {s: [] for s in STAGES}  # time spent in each queue, per visit
+
+        # earthquake: at most one per run, drawn once (geometric over minutes)
+        self._quake_tick: int | None = None
+        self._reopen_tick: int | None = None
+        self._returns: dict[int, list[Voter]] = {}
+        if cfg.p_earthquake_per_minute > 0:
+            minute = int(self.rng_events.geometric(cfg.p_earthquake_per_minute))
+            if minute * TICKS_PER_MIN <= cfg.open_s:
+                self._quake_tick = minute * TICKS_PER_MIN
+
+        self._tick()  # tick 0: arrivals at the very start of the day
+
+    # ------------------------------------------------------------------ generation
+
+    def _arrival_ticks_for_all(self) -> np.ndarray:
+        cfg = self.config
+        dist = cfg.arrival_distribution()
+        x = dist.sample(self.rng_arrivals, cfg.n_voters)  # minutes
+        if cfg.arrival_mode == "interarrival":
+            x = np.cumsum(x)
+        seconds = x * TICKS_PER_MIN
+        res = cfg.arrival_resolution_s
+        ticks = (np.rint(seconds / res) * res).astype(np.int64)
+        if cfg.arrival_mode == "instants":
+            # Quantizing can round the last instants just past T: keep them inside the window
+            ticks = np.minimum(ticks, (cfg.open_s // res) * res)
+        return np.sort(ticks)
+
+    def _create_voters(self) -> list[Voter]:
+        cfg, n = self.config, self.config.n_voters
+        ticks = self._arrival_ticks_for_all()
+        u = self.rng_attrs.random((n, 7))
+        random_tiebreak = cfg.priority_tiebreak == "random"
+        voters = []
+        for i in range(n):
+            attrs = {
+                "is_senior": u[i, 0] < cfg.p_senior,
+                "mobility_limited": u[i, 1] < cfg.p_mobility_limited,
+                "is_pregnant": u[i, 2] < cfg.p_pregnant,
+                "has_infant": u[i, 3] < cfg.p_infant,
+                "is_official": u[i, 4] < cfg.p_official,
+                "doc_valid": u[i, 5] < cfg.p_doc_valid,
+                "tiebreak": float(u[i, 6]) if random_tiebreak else i + 1,
+            }
+            voters.append(Voter(self, i + 1, int(ticks[i]), attrs))
+        return voters
 
     # ------------------------------------------------------------------ log
 
-    def _emit(self, t, kind, message, voter=None, **extra):
-        entry = {
-            "seq": len(self.log) + 1,
-            "t": t,
-            "type": kind,
-            "voter_id": voter.voter_id if voter else None,
-            **extra,
-            "message": message,
-        }
-        self.log.append(entry)
+    def _emit(self, kind, voter=None, **extra):
+        self.log.append(
+            {
+                "seq": len(self.log) + 1,
+                "t": self.clock,
+                "type": kind,
+                "voter_id": voter.voter_id if voter else None,
+                **extra,
+            }
+        )
 
     def events_since(self, seq: int = 0) -> list[dict]:
         return self.log[seq:]
@@ -88,296 +147,311 @@ class ElectionModel(mesa.Model):
     # ------------------------------------------------------------------ clock
 
     def step(self):
-        """Advance one simulated minute."""
-        if not self.running:
-            return
-        self.clock += 1
-        while self._heap and self._heap[0][0] <= self.clock:
-            t, event_id, kind, voter, resource = heapq.heappop(self._heap)
-            if voter is not None and voter.event_token != event_id:
-                continue  # stale: the voter was evacuated after this was scheduled
-            getattr(self, f"_on_{kind}")(t, voter, resource)
-        if not self._heap:
-            self.running = False
+        """Mesa step: advance one simulated second (no-op once the station has finished)."""
+        if not self.finished:
+            self.clock += 1
+            self._tick()
 
-    def run_to_end(self):
-        while self.running:
+    def advance(self, ticks: int):
+        """Advance up to ``ticks`` simulated seconds, stopping early when finished."""
+        for _ in range(ticks):
+            if self.finished:
+                return
             self.step()
 
-    # ------------------------------------------------------------------ event handlers
+    def run_to_end(self):
+        while not self.finished:
+            self.step()
 
-    def _on_arrival(self, t, voter, _):
-        voter.arrival = t
-        self._emit(t, "voter_arrived", f"Votante {voter.voter_id:02d} llega", voter)
+    def _tick(self):
+        self._external_events()
+        self._complete_services()
+        self._process_arrivals()
+        self._assign()
+        self._sample_and_check_close()
 
-        if not self.station_open:
-            voter.state = A.ABANDONED
-            voter.exit_time = t
-            self._emit(
-                t,
-                "voter_turned_away",
-                f"Votante {voter.voter_id:02d} encuentra la casilla cerrada por el sismo y se va",
-                voter,
-            )
-            return
+    # ------------------------------------------------------------------ queues
 
-        if not voter.decide_to_queue(len(self.queues["verification"])):
-            voter.state = A.ABANDONED
-            voter.exit_time = t
-            self._emit(
-                t,
-                "voter_abandoned",
-                f"Votante {voter.voter_id:02d} decide abandonar la casilla",
-                voter,
-            )
-            return
+    def _enqueue(self, stage, voter):
+        voter.queued_at = self.clock
+        self.queues[stage].append(voter)
 
-        self._join_verification_queue(t, voter, "decide formarse")
+    def _dequeue(self, stage):
+        voter = self.queues[stage].popleft()
+        self.waits[stage].append(self.clock - voter.queued_at)
+        return voter
 
-    def _join_verification_queue(self, t, voter, text):
-        voter.state = A.WAITING_VERIFICATION
-        self.queues["verification"].append(voter)
-        self._emit(
-            t, "queue_joined", f"Votante {voter.voter_id:02d} {text}", voter, queue="verification"
-        )
-        self._start_verifications(t)
+    # ------------------------------------------------------------------ phase 0: earthquake
 
-    def _on_verification_done(self, t, voter, slot):
-        self.verifiers[slot] = None
-        voter.slot = None
-        voter.state = A.WAITING_BOOTH
-        self.queues["booth"].append(voter)
-        self._emit(
-            t,
-            "verification_finished",
-            f"Votante {voter.voter_id:02d} termina verificación {slot + 1}",
-            voter,
-            resource=slot,
-        )
-        self._emit(
-            t,
-            "queue_joined",
-            f"Votante {voter.voter_id:02d} pasa a la fila de mamparas",
-            voter,
-            queue="booth",
-        )
-        self._start_verifications(t)
-        self._start_booths(t)
+    def _external_events(self):
+        t = self.clock
+        if t == self._quake_tick:
+            self._earthquake()
+        if t == self._reopen_tick:
+            self.station_open = True
+            self._emit("station_reopened")
+        for voter in self._returns.pop(t, []):
+            self._return(voter)
 
-    def _on_booth_done(self, t, voter, slot):
-        self.booths[slot] = None
-        voter.slot = None
-        voter.state = A.WAITING_URN
-        self.queues["urn"].append(voter)
-        self._emit(
-            t,
-            "booth_finished",
-            f"Votante {voter.voter_id:02d} termina mampara {slot + 1}",
-            voter,
-            resource=slot,
-        )
-        self._emit(
-            t,
-            "queue_joined",
-            f"Votante {voter.voter_id:02d} pasa a la fila de la urna",
-            voter,
-            queue="urn",
-        )
-        self._start_urn(t)
-        self._start_booths(t)
-
-    def _on_urn_done(self, t, voter, _):
-        self.urn_voter = None
-        voter.state = A.FINISHED
-        voter.exit_time = t
-        self._emit(t, "voter_finished", f"Votante {voter.voter_id:02d} sale de la casilla", voter)
-        self._start_urn(t)
-
-    # --- resource assignment
-
-    def _start_verifications(self, t):
-        cfg = self.config
-        while self.queues["verification"]:
-            free = [i for i, v in enumerate(self.verifiers) if v is None]
-            if not free:
-                return
-            i = free[0] if cfg.verifier_policy == "first" else self.random.choice(free)
-            voter = self.queues["verification"].popleft()
-            self.verifiers[i] = voter
-            voter.slot = i
-            voter.state = A.VERIFYING
-            self._schedule(
-                t + self.random.randint(*cfg.verification_range), "verification_done", voter, i
-            )
-            self._emit(
-                t,
-                "verification_started",
-                f"Votante {voter.voter_id:02d} inicia verificación {i + 1}",
-                voter,
-                resource=i,
-            )
-
-    def _start_booths(self, t):
-        cfg = self.config
-        while self.queues["booth"] and None in self.booths:
-            voter = self.queues["booth"].popleft()
-            # Baseline: the document is checked when a booth is available for the voter
-            if not voter.document_is_valid():
-                voter.state = A.INVALID_DOCUMENT
-                voter.exit_time = t
-                self._emit(
-                    t,
-                    "document_invalid",
-                    f"Votante {voter.voter_id:02d} tiene documento inválido y abandona la casilla",
-                    voter,
-                )
-                continue
-            i = self.booths.index(None)
-            self.booths[i] = voter
-            voter.slot = i
-            voter.state = A.IN_BOOTH
-            self._schedule(t + self.random.randint(*cfg.booth_range), "booth_done", voter, i)
-            self._emit(
-                t,
-                "booth_started",
-                f"Votante {voter.voter_id:02d} inicia mampara {i + 1}",
-                voter,
-                resource=i,
-            )
-
-    def _start_urn(self, t):
-        if self.urn_voter is None and self.queues["urn"]:
-            voter = self.queues["urn"].popleft()
-            self.urn_voter = voter
-            voter.state = A.AT_URN
-            self._schedule(t + self.random.randint(*self.config.urn_range), "urn_done", voter, 1)
-            voter.choose_party()  # vote recorded when the voter starts at the urn (baseline)
-            self._emit(t, "urn_started", f"Votante {voter.voter_id:02d} inicia casilla", voter)
-
-    # --- earthquake
-
-    def _on_earthquake(self, t, _voter, _):
+    def _earthquake(self):
+        """Evacuate: queues and servers are emptied and a vote being cast is voided."""
         cfg = self.config
         self.station_open = False
-        affected = [v for v in self.voters if v.state in A.IN_STATION]
-        self._emit(
-            t,
-            "earthquake",
-            f"*** SISMO *** la casilla se evacúa ({len(affected)} votantes dentro)",
-            affected_voters=[v.voter_id for v in affected],
-        )
-
-        for q in self.queues.values():
-            q.clear()
-        self.verifiers = [None] * cfg.n_verifiers
-        self.booths = [None] * cfg.n_booths
-        self.urn_voter = None  # a vote being cast is voided (party reset below)
-
+        affected = self.inside()
+        self._emit("earthquake", affected_voters=[v.voter_id for v in affected])
+        for stage, queue in self.queues.items():
+            self.waits[stage].extend(self.clock - v.queued_at for v in queue)
+            queue.clear()
+        for server in (*self.verifiers, *self.booths, *self.urns):
+            server.voter = None
         for voter in affected:
-            if voter.state == A.AT_URN and voter.party is not None:
-                voter.party = None
-            voter.evacuated = True
-            voter.slot = None
-            voter.event_token = None
-            if self.random.random() < cfg.p_return:
-                voter.state = A.EVACUATED
-                self._schedule(t + cfg.closure_minutes + self.random.randint(1, 5), "return", voter)
-                self._emit(
-                    t,
-                    "voter_evacuated",
-                    f"Votante {voter.voter_id:02d} evacúa y piensa regresar",
-                    voter,
-                    will_return=True,
-                )
+            voter.slot, voter.evacuated = None, True
+            voter.vote = None  # a vote being cast is voided
+            will_return = bool(self.rng_decisions.random() < cfg.p_return)
+            if will_return:
+                voter.state = A.EVACUADO
+                back = self.clock + cfg.closure_minutes * TICKS_PER_MIN
+                back += int(self.rng_decisions.integers(1, 6)) * TICKS_PER_MIN
+                self._returns.setdefault(back, []).append(voter)
             else:
-                voter.state = A.ABANDONED_EARTHQUAKE
-                voter.exit_time = t
-                self._emit(
-                    t,
-                    "voter_evacuated",
-                    f"Votante {voter.voter_id:02d} evacúa y se va definitivamente",
-                    voter,
-                    will_return=False,
-                )
+                voter.state = A.ABANDONO_SISMO
+                voter.t["exit"] = self.clock
+            self._emit("evacuated", voter, will_return=will_return)
+        self._reopen_tick = self.clock + cfg.closure_minutes * TICKS_PER_MIN
 
-        self._schedule(t + cfg.closure_minutes, "reopen")
+    def _return(self, voter):
+        """An evacuee comes back and decides again whether to queue."""
+        self._emit("return", voter)
+        if self._decides_to_abandon(len(self.queues["verification"])):
+            voter.t["exit"] = self.clock
+            voter.state = A.ABANDONO_SISMO
+            self._emit("abandon", voter, reason="return")
+            return
+        voter.state = A.ESPERANDO_VERIFICACION
+        self._enqueue("verification", voter)
 
-    def _on_reopen(self, t, _voter, _):
-        self.station_open = True
-        self._emit(t, "station_reopened", "La casilla reabre tras la revisión")
+    # ------------------------------------------------------------------ phase 1: completions
 
-    def _on_return(self, t, voter, _):
-        if not voter.decide_to_queue(len(self.queues["verification"])):
-            voter.state = A.ABANDONED_EARTHQUAKE
-            voter.exit_time = t
-            self._emit(
-                t,
-                "voter_abandoned",
-                f"Votante {voter.voter_id:02d} regresa pero decide abandonar la casilla",
-                voter,
-            )
-        else:
-            self._join_verification_queue(t, voter, "regresa y se vuelve a formar")
+    def _complete_services(self):
+        t = self.clock
+        for server in (*self.verifiers, *self.booths, *self.urns):
+            if server.voter is not None and server.busy_until <= t:
+                getattr(self, f"_finish_{server.kind}")(server)
+
+    def _finish_verifier(self, server):
+        voter, server.voter, voter.slot = server.voter, None, None
+        voter.t["verif_end"] = self.clock
+        self._emit("end_verification", voter, resource=server.index)
+        if not voter.doc_valid and self.config.doc_check_stage == "verification":
+            self._reject_document(voter)
+            return
+        voter.state = A.ESPERANDO_MAMPARA
+        self._enqueue("booth", voter)
+
+    def _finish_booth(self, server):
+        voter, server.voter, voter.slot = server.voter, None, None
+        voter.t["booth_end"] = self.clock
+        voter.state = A.ESPERANDO_URNA
+        self._emit("end_booth", voter, resource=server.index)
+        self._enqueue("urn", voter)
+
+    def _finish_urn(self, server):
+        voter, server.voter, voter.slot = server.voter, None, None
+        voter.t["urn_end"] = self.clock
+        voter.t["exit"] = self.clock
+        voter.state = A.FINALIZADO
+        self._emit("end_urn", voter, resource=server.index)
+        self._emit("exit", voter, outcome=A.VOTED)
+
+    def _reject_document(self, voter):
+        voter.t["exit"] = self.clock
+        voter.state = A.DOCUMENTO_INVALIDO
+        self._emit("invalid_document", voter)
+
+    # ------------------------------------------------------------------ phase 2: arrivals
+
+    def _process_arrivals(self):
+        ticks = self._arrival_ticks
+        if self._next_arrival >= len(ticks) or ticks[self._next_arrival] != self.clock:
+            return
+        group = self._arrivals[ticks[self._next_arrival]]
+        self._next_arrival += 1
+        if len(group) > 1:
+            group = sorted(group, key=Voter.priority_key)
+            self.collision_groups += 1
+            self.tied_voters += len(group)
+            self._emit("collision_resolved", voter_ids=[v.voter_id for v in group])
+        for voter in group:
+            self._arrive(voter)
+
+    def _arrive(self, voter):
+        voter.t["arrival"] = self.clock
+        self._emit("arrival", voter, **voter.flags())
+        if not self.station_open:
+            voter.t["exit"] = self.clock
+            voter.state = A.ABANDONO
+            self._emit("abandon", voter, reason="closed")
+            return
+        if self._decides_to_abandon(len(self.queues["verification"])):
+            voter.t["exit"] = self.clock
+            voter.state = A.ABANDONO
+            self._emit("abandon", voter, reason="queue")
+            return
+        voter.state = A.ESPERANDO_VERIFICACION
+        self._enqueue("verification", voter)
+
+    def _decides_to_abandon(self, queue_len: int) -> bool:
+        """Baseline rule (5.4): probability grows with the verification queue length."""
+        ab, n = self.config.abandonment, self.config.n_voters
+        low, mid = ab["thresholds"]
+        if ab["rule"] == "queue_fraction":
+            low, mid = round(n * low), round(n * mid)
+        p_low, p_mid, p_high = ab["probabilities"]
+        p = p_low if queue_len < low else p_mid if queue_len < mid else p_high
+        return bool(self.rng_decisions.random() < p)  # one draw per arrival, always
+
+    # ------------------------------------------------------------------ phase 3: assignment
+
+    def _service_ticks(self, stage: str) -> int:
+        dist, unit = self._service[stage]
+        return max(1, round(float(dist.sample(self.rng_service)) * unit))
+
+    def _assign(self):
+        self._assign_verifiers()
+        self._assign_booths()
+        self._assign_urns()
+
+    def _free(self, servers):
+        return [s for s in servers if s.voter is None]
+
+    def _occupy(self, server, voter, stage):
+        server.voter, voter.slot = voter, server.index
+        server.busy_until = self.clock + self._service_ticks(stage)
+
+    def _assign_verifiers(self):
+        queue = self.queues["verification"]
+        random_choice = self.config.resources["verifiers"].get("choice") == "random_free"
+        while queue:
+            free = self._free(self.verifiers)
+            if not free:
+                return
+            server = free[int(self.rng_decisions.integers(len(free)))] if random_choice else free[0]
+            voter = self._dequeue("verification")
+            voter.t["verif_start"] = self.clock
+            voter.state = A.VERIFICANDO
+            self._occupy(server, voter, "verification")
+            self._emit("start_verification", voter, resource=server.index)
+
+    def _assign_booths(self):
+        queue = self.queues["booth"]
+        while queue and self._free(self.booths):
+            voter = self._dequeue("booth")
+            # Baseline: the document is checked when a booth is available for the voter
+            if not voter.doc_valid:
+                voter.t["booth_start"] = voter.t["booth_end"] = self.clock
+                self._reject_document(voter)
+                continue
+            server = self._free(self.booths)[0]
+            voter.t["booth_start"] = self.clock
+            voter.state = A.EN_MAMPARA
+            self._occupy(server, voter, "booth")
+            self._emit("start_booth", voter, resource=server.index)
+
+    def _assign_urns(self):
+        queue = self.queues["urn"]
+        while queue and self._free(self.urns):
+            voter = self._dequeue("urn")
+            server = self._free(self.urns)[0]
+            voter.t["urn_start"] = self.clock
+            voter.state = A.EN_URNA
+            # X_i ~ Bernoulli(p_A), drawn when the voter reaches the urn
+            voter.vote = int(self.rng_decisions.random() < self.config.p_vote_A)
+            self._occupy(server, voter, "urn")
+            self._emit("start_urn", voter, resource=server.index)
+
+    # ------------------------------------------------------------------ phase 4: sampling
+
+    def _sample_and_check_close(self):
+        self.samples += 1
+        for stage, q in self.queues.items():
+            self.queue_area[stage] += len(q)
+            self.queue_max[stage] = max(self.queue_max[stage], len(q))
+        for server in (*self.verifiers, *self.booths, *self.urns):
+            if server.voter is not None:
+                server.busy_ticks += 1
+
+        if not self.closed and self.clock >= self.config.open_s:
+            if self._next_arrival >= len(self._arrival_ticks):
+                self.closed = True
+                self._emit("close")
+        if self.closed and self.station_open and not self._returns and not self.inside_ids():
+            self.finished = True
+            self.running = False
 
     # ------------------------------------------------------------------ read side
 
+    def inside(self) -> list[Voter]:
+        return [v for v in self.voters if v.state in A.ZONE]
+
+    def inside_ids(self) -> list[int]:
+        return [v.voter_id for v in self.inside()]
+
+    @property
+    def is_open(self) -> bool:
+        return not self.closed
+
+    def counters(self) -> dict:
+        by = {"arrived": 0, "voted": 0, "abandoned": 0, "invalid": 0, "abandoned_earthquake": 0}
+        for v in self.voters:
+            if v.state != A.EN_CAMINO:
+                by["arrived"] += 1
+            if v.state == A.FINALIZADO:
+                by["voted"] += 1
+            elif v.state == A.ABANDONO:
+                by["abandoned"] += 1
+            elif v.state == A.DOCUMENTO_INVALIDO:
+                by["invalid"] += 1
+            elif v.state == A.ABANDONO_SISMO:
+                by["abandoned_earthquake"] += 1
+        return by
+
     def snapshot(self) -> dict:
-        """Full current state, for a client to (re)synchronise."""
-        ids = lambda q: [v.voter_id for v in q]  # noqa: E731
-        slot_view = lambda slots: [  # noqa: E731
-            {"index": i, "voter_id": v.voter_id if v else None} for i, v in enumerate(slots)
-        ]
-        return {
-            "time": self.clock,
-            "running": self.running,
-            "station_open": self.station_open,
-            "last_seq": self.last_seq,
-            "verifiers": slot_view(self.verifiers),
-            "booths": slot_view(self.booths),
-            "urn": {"voter_id": self.urn_voter.voter_id if self.urn_voter else None},
-            "queues": {name: ids(q) for name, q in self.queues.items()},
-            "voters": [
+        """Full current state, for a client to (re)synchronise. Logical positions only (8.3)."""
+        queue_pos = {v.voter_id: i for q in self.queues.values() for i, v in enumerate(q)}
+        slot = lambda s: {  # noqa: E731
+            "id": s.index,
+            "state": s.state,
+            "voter": s.voter.voter_id if s.voter else None,
+        }
+        voters = []
+        for v in self.inside():
+            index = v.slot if v.slot is not None else queue_pos[v.voter_id]
+            voters.append(
                 {
                     "id": v.voter_id,
                     "state": v.state,
-                    "location": v.location,
-                    "slot": v.slot,
-                    "arrival": v.arrival,
-                    "exit": v.exit_time if v.location == "exited" else None,
+                    "location": {"zone": A.ZONE[v.state], "index": index},
+                    **v.flags(),
                 }
-                for v in self.voters
-            ],
+            )
+        return {
+            "clock_s": self.clock,
+            "open": self.is_open,
+            "station_open": self.station_open,
+            "finished": self.finished,
+            "seq": self.last_seq,
+            "queues": {s: [v.voter_id for v in q] for s, q in self.queues.items()},
+            "resources": {
+                "verifiers": [slot(s) for s in self.verifiers],
+                "booths": [slot(s) for s in self.booths],
+                "urn": [slot(s) for s in self.urns],
+            },
+            "voters": voters,
+            "counters": self.counters(),
         }
 
-    def results(self) -> dict:
-        cfg = self.config
-        voters = self.voters
-        completed = [v for v in voters if v.state == A.FINISHED]
-        votes = {p: sum(1 for v in voters if v.party == p) for p in cfg.parties}
-        top = max(votes.values())
-        evacuated = [v for v in voters if v.evacuated]
-        by_state: dict[str, int] = {}
-        for v in voters:
-            by_state[v.state] = by_state.get(v.state, 0) + 1
-        return {
-            "finished": not self.running,
-            "time": self.clock,
-            "per_voter": [
-                {"id": v.voter_id, "state": v.state, "minutes": v.minutes_in_station}
-                for v in voters
-            ],
-            # Baseline definition: over all voters, including abandoned / invalid document
-            "average_minutes_all": sum(v.minutes_in_station for v in voters) / len(voters),
-            "average_minutes_completed": (
-                sum(v.minutes_in_station for v in completed) / len(completed) if completed else None
-            ),
-            "voters_by_state": by_state,
-            "votes": votes,
-            "winner": max(votes, key=votes.get),
-            "tie": sum(1 for n in votes.values() if n == top) > 1,
-            "earthquake": {
-                "occurred": bool(evacuated) or any(e["type"] == "earthquake" for e in self.log),
-                "evacuated": len(evacuated),
-                "voted_afterwards": sum(1 for v in evacuated if v.state == A.FINISHED),
-            },
-        }
+    def tally(self) -> dict:
+        """Aggregate vote counts. Not exposed before the tally is revealed (see metrics)."""
+        a = sum(1 for v in self.voters if v.vote == 1)
+        b = sum(1 for v in self.voters if v.vote == 0)
+        return {"A": a, "B": b}
