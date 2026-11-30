@@ -41,6 +41,100 @@ def _default_resources():
     }
 
 
+def _default_features() -> dict:
+    """Gap-closing feature sections (specs/01, 02, 04, 06). All off by default, so a default run
+    is bit-identical to a run before they existed. Phase 0 only declares and validates them."""
+    return {
+        "officials": {
+            "enabled": False,
+            "cv_skill": 0.20,
+            "p_absent": {
+                "presidente": 0.02,
+                "secretario": 0.02,
+                "escrutador": 0.03,
+                "suplente": 0.05,
+            },
+            "p_late": 0.05,
+            "late_mean_min": 20.0,
+            "setup": {"p_slow": 0.10, "remaining_mean_min": 10.0},
+            "recruit_after_s": 600,
+            "fatigue": {
+                "tau_up_s": 14400,
+                "tau_down_s": 1800,
+                "phi": 0.35,
+                "f_break": 0.6,
+                "break_mean_min": 8.0,
+            },
+        },
+        "staffing": {
+            "adaptive": False,
+            "min_open_desks": 1,
+            "max_open_desks": 6,
+            "review_period_s": 300,
+            "w_open_s": 600,
+            "w_close_s": 180,
+            "close_after_reviews": 2,
+            "urn_requires_presidente": False,
+        },
+        "agents": {
+            "decision_model": "queue_step",
+            "queue_discipline": "shared",
+            "renege": False,
+            "stage_patience_gain": 0.5,
+            "courtesy": {"enabled": False, "y_max": 0.5, "decline_p": 0.1},
+            "jockey": {"enabled": False, "delta": 2, "min_wait_s": 60, "p_switch": 0.5},
+            "retry": {
+                "enabled": False,
+                "p_retry": 0.25,
+                "max_retries": 1,
+                "cutoff_min_before_close": 20,
+            },
+            "balk": {"tolerance_frac": 0.5, "kappa_per_min": 0.4},
+            "check_interval_s": 30,
+            "notice_board": {"enabled": False, "max_age_s": 600},
+        },
+        "communication": {"enabled": False, "latency_ticks": 1},
+        "random_events": {
+            "absence": {"enabled": False},
+            "list_stall": {"rate_per_h": 0.0, "median_min": 4.0, "sigma": 0.6},
+            "booth": {"rate_per_h": 0.0, "mean_min": 6.0, "help_s": [60, 180]},
+            "surge": {"rate_per_h": 0.0, "base": 5, "poisson_mean": 8.0, "spread_s": 300},
+        },
+        "earthquake_response": {
+            "return_model": "coin",
+            "resume_policy": "restart",
+            "p_strong": 0.3,
+            "closure_min": {"minor": 10, "strong": 30},
+        },
+        "post_vote": {"enabled": False, "p_discrepancy": 0.05, "p_transcribe": 0.02},
+        "prep": {"delay_source": "placeholder", "p_prep_fail": 0.02},
+    }
+
+
+FEATURE_SECTIONS = tuple(_default_features())
+AGENT_DECISION_MODELS = ("queue_step", "utility")
+QUEUE_DISCIPLINES = ("shared", "per_desk")
+RETURN_MODELS = ("coin", "utility")
+RESUME_POLICIES = ("restart", "continue_stage")
+PREP_DELAY_SOURCES = ("placeholder", "fitted")
+SCHEMA_VERSION = 2
+
+
+def _deep_merge(base: dict, override: dict, path: str) -> dict:
+    """Key-by-key merge; an unknown key at any depth raises ValueError."""
+    if not isinstance(override, dict):
+        raise ValueError(f"{path} must be an object")
+    out = copy.deepcopy(base)
+    for k, v in override.items():
+        if k not in out:
+            raise ValueError(f"unknown config key {path}.{k}")
+        if isinstance(out[k], dict):
+            out[k] = _deep_merge(out[k], v, f"{path}.{k}")
+        else:
+            out[k] = list(v) if isinstance(out[k], list) and isinstance(v, tuple) else v
+    return out
+
+
 def default_arrival_params(mode: str, dist: str, open_min: float) -> dict:
     """Illustrative parameters of the spec (table in 5.1); all are placeholders to calibrate."""
     if mode == "interarrival":
@@ -93,6 +187,17 @@ class Config:
     p_earthquake_per_minute: float = 0.0
     closure_minutes: int = 20  # station stays closed this long
     p_return: float = 0.60  # each evacuee comes back with this probability
+    # --- gap-closing features (specs/): nested, validated, all off by default
+    officials: dict = field(default_factory=lambda: _default_features()["officials"])
+    staffing: dict = field(default_factory=lambda: _default_features()["staffing"])
+    agents: dict = field(default_factory=lambda: _default_features()["agents"])
+    communication: dict = field(default_factory=lambda: _default_features()["communication"])
+    random_events: dict = field(default_factory=lambda: _default_features()["random_events"])
+    earthquake_response: dict = field(
+        default_factory=lambda: _default_features()["earthquake_response"]
+    )
+    post_vote: dict = field(default_factory=lambda: _default_features()["post_vote"])
+    prep: dict = field(default_factory=lambda: _default_features()["prep"])
 
     # ------------------------------------------------------------------ construction
 
@@ -110,7 +215,9 @@ class Config:
             if k in ("arrivals", "resources", "abandonment"):
                 if not isinstance(v, dict):
                     raise ValueError(f"{k} must be an object")
-            if k == "parties":
+            if k in FEATURE_SECTIONS:
+                v = _deep_merge(getattr(base, k), v, k)
+            elif k == "parties":
                 v = tuple(v)
             elif k == "arrivals":
                 v = _merge_arrivals(base.arrivals, v, data.get("open_duration_min", 600.0))
@@ -198,6 +305,8 @@ class Config:
         check(self.doc_check_stage in DOC_CHECK_STAGES, f"doc_check_stage in {DOC_CHECK_STAGES}")
         check(self.reveal_tally in REVEAL, f"reveal_tally must be in {REVEAL}")
 
+        self._validate_features(check)
+
         a = self.arrivals
         check(set(a) <= {"mode", "dist", "params"}, "arrivals keys: mode, dist, params")
         check(a.get("mode") in ARRIVAL_MODES, f"arrivals.mode must be in {ARRIVAL_MODES}")
@@ -228,6 +337,103 @@ class Config:
         check(0 <= th[0] <= th[1], "abandonment.thresholds must be ascending and >= 0")
         check(isinstance(pr, (list, tuple)) and len(pr) == 3, "abandonment.probabilities: 3 values")
         check(all(0 <= p <= 1 for p in pr), "abandonment.probabilities must be in [0, 1]")
+
+    def _validate_features(self, check) -> None:
+        def num(path, d, key, lo=0.0, hi=None):
+            v = d[key]
+            ok = isinstance(v, (int, float)) and not isinstance(v, bool) and v >= lo
+            check(ok and (hi is None or v <= hi), f"{path}.{key} must be a number in [{lo}, {hi}]")
+
+        def flag(path, d, key):
+            check(isinstance(d[key], bool), f"{path}.{key} must be a boolean")
+
+        o = self.officials
+        flag("officials", o, "enabled")
+        num("officials", o, "cv_skill")
+        for role, p in o["p_absent"].items():
+            check(
+                isinstance(p, (int, float)) and 0 <= p <= 1, f"officials.p_absent.{role} in [0,1]"
+            )
+        num("officials", o, "p_late", 0, 1)
+        for key in ("late_mean_min", "recruit_after_s"):
+            num("officials", o, key)
+        for key in ("tau_up_s", "tau_down_s", "phi", "f_break", "break_mean_min"):
+            num("officials.fatigue", o["fatigue"], key)
+        check(o["fatigue"]["f_break"] <= 1, "officials.fatigue.f_break must be <= 1")
+        check(o["fatigue"]["tau_up_s"] > 0 and o["fatigue"]["tau_down_s"] > 0, "fatigue tau > 0")
+
+        st = self.staffing
+        flag("staffing", st, "adaptive")
+        flag("staffing", st, "urn_requires_presidente")
+        for key in ("min_open_desks", "max_open_desks", "review_period_s", "close_after_reviews"):
+            check(
+                isinstance(st[key], int) and st[key] >= 1, f"staffing.{key} must be an integer >= 1"
+            )
+        check(st["max_open_desks"] <= 6, "staffing.max_open_desks must be <= 6")
+        check(
+            st["min_open_desks"] <= st["max_open_desks"], "staffing.min_open_desks > max_open_desks"
+        )
+        check(0 <= st["w_close_s"] <= st["w_open_s"], "staffing needs 0 <= w_close_s <= w_open_s")
+
+        ag = self.agents
+        check(
+            ag["decision_model"] in AGENT_DECISION_MODELS,
+            f"agents.decision_model in {AGENT_DECISION_MODELS}",
+        )
+        check(
+            ag["queue_discipline"] in QUEUE_DISCIPLINES,
+            f"agents.queue_discipline in {QUEUE_DISCIPLINES}",
+        )
+        flag("agents", ag, "renege")
+        num("agents", ag, "stage_patience_gain")
+        check(
+            isinstance(ag["check_interval_s"], int) and ag["check_interval_s"] >= 1,
+            "agents.check_interval_s >= 1",
+        )
+        for sub in ("courtesy", "jockey", "retry", "notice_board"):
+            flag(f"agents.{sub}", ag[sub], "enabled")
+        num("agents.courtesy", ag["courtesy"], "y_max", 0, 1)
+        num("agents.courtesy", ag["courtesy"], "decline_p", 0, 1)
+        num("agents.jockey", ag["jockey"], "p_switch", 0, 1)
+        num("agents.retry", ag["retry"], "p_retry", 0, 1)
+        num("agents.balk", ag["balk"], "tolerance_frac")
+        num("agents.balk", ag["balk"], "kappa_per_min")
+        check(
+            not ag["jockey"]["enabled"] or ag["queue_discipline"] == "per_desk",
+            "agents.jockey requires agents.queue_discipline = per_desk",
+        )
+
+        c = self.communication
+        flag("communication", c, "enabled")
+        check(
+            isinstance(c["latency_ticks"], int) and c["latency_ticks"] >= 1,
+            "communication.latency_ticks >= 1",
+        )
+
+        re_ = self.random_events
+        flag("random_events.absence", re_["absence"], "enabled")
+        for name in ("list_stall", "booth", "surge"):
+            num(f"random_events.{name}", re_[name], "rate_per_h")
+
+        er = self.earthquake_response
+        check(
+            er["return_model"] in RETURN_MODELS,
+            f"earthquake_response.return_model in {RETURN_MODELS}",
+        )
+        check(
+            er["resume_policy"] in RESUME_POLICIES,
+            f"earthquake_response.resume_policy in {RESUME_POLICIES}",
+        )
+        num("earthquake_response", er, "p_strong", 0, 1)
+
+        flag("post_vote", self.post_vote, "enabled")
+        num("post_vote", self.post_vote, "p_discrepancy", 0, 1)
+        num("post_vote", self.post_vote, "p_transcribe", 0, 1)
+        check(
+            self.prep["delay_source"] in PREP_DELAY_SOURCES,
+            f"prep.delay_source in {PREP_DELAY_SOURCES}",
+        )
+        num("prep", self.prep, "p_prep_fail", 0, 1)
 
 
 def _merge_arrivals(base: dict, override: dict, open_min: float) -> dict:

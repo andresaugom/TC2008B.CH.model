@@ -30,6 +30,9 @@ from .config import TICKS_PER_MIN, Config
 STAGES = ("verification", "booth", "urn")
 
 
+N_STREAMS = 13  # 5 original + agency, officials, deliberation + 5 event streams (spec 02)
+
+
 class ElectionModel(mesa.Model):
     def __init__(self, config: Config | None = None, seed: int | None = None):
         if seed is None:
@@ -40,9 +43,14 @@ class ElectionModel(mesa.Model):
         self.config.validate()
         cfg = self.config
 
-        streams = [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(5)]
+        streams = [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(N_STREAMS)]
         self.rng_arrivals, self.rng_attrs, self.rng_service, self.rng_decisions = streams[:4]
         self.rng_events = streams[4]
+        # Appended streams (specs/00 section 1, rule 4): spawn(n) keeps the first children
+        # identical when n grows, so adding a feature never reshuffles another component's draws.
+        (self.rng_voters_agency, self.rng_officials, self.rng_deliberation) = streams[5:8]
+        (self.rng_event_absence, self.rng_event_stall) = streams[8:10]
+        (self.rng_event_booth, self.rng_event_surge, self.rng_event_quake) = streams[10:13]
 
         self.clock = 0
         self.running = True  # Mesa's flag; False once the station has finished
