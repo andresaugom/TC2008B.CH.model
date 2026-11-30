@@ -1,7 +1,9 @@
 # Simulating an election day at one polling station: report (draft)
 
 All numbers below come from `results/final/` (30 paired replications, seed 1, scenario `S7_full`,
-reproduced with `uv run python -m electoral.experiments final --reps 30 --seed 1 --out results/final`).
+reproduced with `uv run python -m electoral.experiments final --reps 30 --seed 1 --out results/final`,
+regenerated on the code at the commit that added the event-completeness fixes; the result does not
+depend on the worker count).
 Intervals are 95%. Parameters tagged *placeholder* are assumptions, not data (see
 `docs/distributions.md`); no real INE casilla data is built in yet (section 7).
 
@@ -88,7 +90,7 @@ Baseline `S7_full`, 150 voters: mean time in station 862 s (836 to 887), 28.1% a
 ## 6. How to reproduce
 
 `uv sync --group analysis`, then `uv run python -m electoral.experiments final --reps 30 --seed 1
---out results/final` (about ten minutes on eight cores). Single commands: `replicate`, `ablate
+--out results/final` (about five minutes with `--workers 4`). Single commands: `replicate`, `ablate
 --events all`, `ablate --features all`, `sensitivity`, `policies`, `figures`, `register`.
 
 ## 7. Data and calibration
