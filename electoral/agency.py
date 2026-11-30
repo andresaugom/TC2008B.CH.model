@@ -627,7 +627,7 @@ class Agency:
         m = self.m
         m.queues["verification"].remove(v)
         m.waits["verification"].append(m.clock - v.queued_at)
-        v.vote = int(m.rng_deliberation.random() < self.cfg.p_vote_A)  # votes at once, in secret
+        v.vote = m.cast_vote(m.rng_deliberation)  # votes at once, in secret
         v.t["exit"] = m.clock
         v.state = A.FINALIZADO
         cv = 0.35

@@ -1,0 +1,10 @@
+{
+  "_comment": "Column map of the PREP casilla-level CSV. NAMES BELOW ARE A PLACEHOLDER GUESS: a human must open the downloaded file and confirm every name against the PREP data dictionary (see specs/00-INDEX.md section 9) before running tools/build_profile.py.",
+  "confirmed_by_human": false,
+  "key": {"state": "ID_ESTADO", "district": "ID_DISTRITO_FEDERAL", "section": "SECCION", "casilla": "TIPO_CASILLA"},
+  "lista_nominal": "LISTA_NOMINAL",
+  "total_votes": "TOTAL_VOTOS_CALCULADOS",
+  "null_votes": "NULOS",
+  "parties": {"A": "PARTIDO_A", "B": "PARTIDO_B", "OTROS": "OTROS"},
+  "timestamps": {"acta_reception": "FECHA_HORA_ACOPIO", "published": "FECHA_HORA_PUBLICACION"}
+}

@@ -35,7 +35,7 @@ STAGES = ("verification", "booth", "urn")
 
 
 SERIES_PERIOD_S = 60  # metric sampling rate of the series
-N_STREAMS = 15  # 5 original + 3 agents + 5 events (spec 02) + count and PREP (spec 04)
+N_STREAMS = 16  # 5 original + 3 agents + 5 events + count and PREP + vote (spec 03)
 
 
 class ElectionModel(mesa.Model):
@@ -57,6 +57,7 @@ class ElectionModel(mesa.Model):
         (self.rng_event_absence, self.rng_event_stall) = streams[8:10]
         (self.rng_event_booth, self.rng_event_surge, self.rng_event_quake) = streams[10:13]
         self.rng_count, self.rng_prep = streams[13:15]
+        self.rng_vote = streams[15]  # categorical votes; the two-party mode keeps rng_decisions
 
         self.clock = 0
         self.running = True  # Mesa's flag; False once the station has finished
@@ -732,7 +733,7 @@ class ElectionModel(mesa.Model):
             voter.t["urn_start"] = self.clock
             voter.state = A.EN_URNA
             # X_i ~ Bernoulli(p_A), drawn when the voter reaches the urn
-            voter.vote = int(self.rng_decisions.random() < self.config.p_vote_A)
+            voter.vote = self.cast_vote(self.rng_decisions)
             self._occupy(server, voter, "urn")
             self._emit("start_urn", voter, resource=server.index)
 
@@ -863,8 +864,31 @@ class ElectionModel(mesa.Model):
             **self.agency.snapshot(),
         }
 
+    NULL_VOTE = -1
+
+    def cast_vote(self, rng2) -> int:
+        """One secret vote. Two-party default: Bernoulli(p_vote_A) on ``rng2`` (as always).
+        Multi-party / null votes: categorical on ``rng_vote``; the party index, or NULL_VOTE."""
+        cfg = self.config
+        if not cfg.multi_party:
+            return int(rng2.random() < cfg.p_vote_A)
+        if cfg.p_null > 0 and self.rng_vote.random() < cfg.p_null:
+            return self.NULL_VOTE
+        p = np.array([cfg.shares()[x] for x in cfg.parties])
+        return int(self.rng_vote.choice(len(p), p=p))
+
     def tally(self) -> dict:
         """Aggregate vote counts. Not exposed before the tally is revealed (see metrics)."""
+        cfg = self.config
+        if cfg.multi_party:  # {party: votes, ..., "null": votes}
+            out = {p: 0 for p in cfg.parties}
+            out["null"] = 0
+            for v in self.voters:
+                if v.vote == self.NULL_VOTE:
+                    out["null"] += 1
+                elif v.vote is not None:
+                    out[cfg.parties[v.vote]] += 1
+            return out
         a = sum(1 for v in self.voters if v.vote == 1)
         b = sum(1 for v in self.voters if v.vote == 0)
         return {"A": a, "B": b}

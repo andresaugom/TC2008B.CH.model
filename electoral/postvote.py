@@ -79,9 +79,8 @@ class PostVote:
             t_count,
             "counting_done",
             ballots=ballots,
-            votes_a=tally["A"],
-            votes_b=tally["B"],
             recounts=recounts,
+            **self._votes(tally),
         )
         self._at(t_count, "phase", phase="acta")
         self._at(t_count, "officials", role_state=("acta", A.ACTA))
@@ -90,22 +89,21 @@ class PostVote:
         )
 
         # ---- acta (spec 4) with an optional transcription error
-        acta_a, acta_b = tally["A"], tally["B"]
+        acta = dict(tally)
+        cells = [k for k in tally if k != "null"]
         error = rc.random() < pv["p_transcribe"]
         delta = 0
         if error:
             delta = int(rc.integers(1, 4)) * (1 if rc.random() < 0.5 else -1)
-            if rc.random() < 0.5:
-                acta_a = max(0, acta_a + delta)
-            else:
-                acta_b = max(0, acta_b + delta)
+            cell = cells[int(rc.integers(len(cells)))]
+            acta[cell] = max(0, acta[cell] + delta)
         detected = bool(error and rp.random() < P_DETECT)
         fill = self._gamma(rc, 3.0, 6 * 60)
         sign = float(rc.uniform(1, 3)) * 60
         t_signed = t_count + fill + sign
-        self._at(t_signed, "acta_signed", votes_a=acta_a, votes_b=acta_b)
-        self._at(t_signed, "results_posted", votes_a=acta_a, votes_b=acta_b)
-        self.summary.update(acta={"A": acta_a, "B": acta_b}, acta_s=round(t_signed - t0))
+        self._at(t_signed, "acta_signed", **self._votes(acta))
+        self._at(t_signed, "results_posted", **self._votes(acta))
+        self.summary.update(acta=acta, acta_s=round(t_signed - t0))
         if error:
             self._at(t_signed, "acta_error", detected=detected, magnitude=abs(delta))
         package = float(rc.uniform(2, 5)) * 60
@@ -127,20 +125,17 @@ class PostVote:
                 reception = t_cap
             self._at(t_cap, "prep_stage", stage="verify_publish", attempt=rep + 1)
             t_cap += self._gamma(rp, 3.0, 8 * 60)
-        published = (
-            {"A": tally["A"], "B": tally["B"]}
-            if (not error or detected)
-            else {
-                "A": acta_a,
-                "B": acta_b,
-            }
-        )
+        published = dict(tally) if (not error or detected) else dict(acta)
         t_pub = int(round(t_cap))
         parties = cfg.parties
         self._at(
             t_pub,
             "prep_published",
-            tally={parties[0]: published["A"], parties[1]: published["B"]},
+            tally=(
+                {parties[0]: published["A"], parties[1]: published["B"]}
+                if "null" not in published
+                else published
+            ),
             reception_s=round(reception - t0),
             publication_s=t_pub - t0,
         )
@@ -157,6 +152,13 @@ class PostVote:
             done_tick=t_pub,
         )
         self.timeline.sort()
+
+    @staticmethod
+    def _votes(tally: dict) -> dict:
+        """Event payload of a tally: the two-party keys of the baseline, or the party dict."""
+        if "null" not in tally:  # the two-party tally has no null cell
+            return {"votes_a": tally["A"], "votes_b": tally["B"]}
+        return {"votes": dict(tally)}
 
     def _digitize(self, rp, t):
         at_casilla = rp.random() < CASILLA_SHARE

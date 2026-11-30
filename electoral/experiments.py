@@ -93,11 +93,31 @@ def _deep_update(base: dict, over: dict) -> dict:
     return out
 
 
-def scenario_config(name: str | None = None, overrides: dict | None = None) -> Config:
-    """Scenario dict (or defaults) with ``overrides`` applied on top, key by key."""
+def scenario_config(
+    name: str | None = None,
+    overrides: dict | None = None,
+    profile: str | None = None,
+    profile_dir=None,
+) -> Config:
+    """Scenario dict (or defaults), then a calibration profile, then ``overrides``, key by key.
+
+    ``S8_calibrated`` is ``S7_full`` plus the profile ``data/profiles/calibrated.json`` (it exists
+    only once a human has built that profile); ``profile=<id>`` applies any profile on top of the
+    chosen scenario (``S7_full`` when none is named).
+    """
+    from .profiles import CALIBRATED_ID, has_calibrated, profile_config
+
+    if name == "S8_calibrated":
+        if not has_calibrated(profile_dir) and profile is None:
+            raise ValueError("S8_calibrated needs a profile: data/profiles/calibrated.json")
+        profile = profile or CALIBRATED_ID
+        name = "S7_full"
     if name is not None and name not in SCENARIOS:
         raise ValueError(f"unknown scenario {name!r}; choose from {sorted(SCENARIOS)}")
-    merged = {**(SCENARIOS[name] if name else {}), **(overrides or {})}
+    if profile is not None and name is None:
+        name = "S7_full"
+    prof_cfg = profile_config(profile, profile_dir) if profile is not None else {}
+    merged = {**(SCENARIOS[name] if name else {}), **prof_cfg, **(overrides or {})}
     if name and overrides:
         for k in ("arrivals", "resources"):
             if k in SCENARIOS[name] and k in (overrides or {}):

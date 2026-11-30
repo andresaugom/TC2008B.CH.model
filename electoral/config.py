@@ -199,6 +199,10 @@ class Config:
     closure_minutes: int = 20  # station stays closed this long
     p_return: float = 0.60  # each evacuee comes back with this probability
     earthquake_at_min: float | None = None  # deterministic earthquake (demos, tests)
+    # multi-party votes (specs/03 4); absent -> the two-party p_vote_A model of the baseline
+    vote_shares: dict | None = None
+    p_null: float = 0.0
+    profile: str | None = None  # id of a calibration profile (provenance only; see profiles.py)
     # deterministic events: [{"at_min": 90, "event": "surge", "params": {...}}, ...]
     scheduled_events: list = field(default_factory=list)
     # --- gap-closing features (specs/): nested, validated, all off by default
@@ -255,6 +259,17 @@ class Config:
     # ------------------------------------------------------------------ derived values
 
     @property
+    def multi_party(self) -> bool:
+        """Several parties and/or null votes: the vote is categorical (specs/03 4)."""
+        return self.vote_shares is not None or self.p_null > 0
+
+    def shares(self) -> dict:
+        """Share of each party among the valid votes."""
+        if self.vote_shares is not None:
+            return dict(self.vote_shares)
+        return {self.parties[0]: self.p_vote_A, self.parties[1]: 1 - self.p_vote_A}
+
+    @property
     def open_s(self) -> int:
         return round(self.open_duration_min * TICKS_PER_MIN)
 
@@ -308,6 +323,7 @@ class Config:
             "p_vote_A",
             "p_earthquake_per_minute",
             "p_return",
+            "p_null",
         ):
             prob(name)
         check(
@@ -328,7 +344,19 @@ class Config:
                 and ev.get("event") in SCHEDULABLE,
                 f"scheduled_events entries need at_min in [0, T] and event in {SCHEDULABLE}",
             )
-        check(len(self.parties) == 2, "parties must have exactly two names (A, B)")
+        if self.vote_shares is None:
+            check(len(self.parties) == 2, "parties must have exactly two names (A, B)")
+        else:
+            vs = self.vote_shares
+            check(isinstance(vs, dict) and len(self.parties) >= 2, "vote_shares needs >= 2 parties")
+            check(set(vs) == set(self.parties), "vote_shares keys must be exactly the parties")
+            check(
+                all(isinstance(x, (int, float)) and x >= 0 for x in vs.values())
+                and abs(sum(vs.values()) - 1.0) < 1e-6,
+                "vote_shares must be non-negative and sum to 1 (over non-null votes)",
+            )
+        check(len(set(self.parties)) == len(self.parties), "party names must be distinct")
+        check(self.profile is None or isinstance(self.profile, str), "profile must be a string")
         check(self.priority_tiebreak in TIEBREAKS, f"priority_tiebreak must be in {TIEBREAKS}")
         check(self.doc_check_stage in DOC_CHECK_STAGES, f"doc_check_stage in {DOC_CHECK_STAGES}")
         check(self.reveal_tally in REVEAL, f"reveal_tally must be in {REVEAL}")

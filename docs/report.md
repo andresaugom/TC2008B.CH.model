@@ -93,6 +93,12 @@ Baseline `S7_full`, 150 voters: mean time in station 862 s (836 to 887), 28.1% a
 
 ## 7. Data and calibration
 
-See phase 5: `tools/build_profile.py` builds a profile from a PREP casilla CSV a human downloads.
-Until a profile is chosen the validation card (`GET /sim/validation`) answers 404 and the report
-makes no claim about a real casilla.
+The pipeline exists but no real casilla has been chosen: `tools/build_profile.py` builds a profile
+(`n_voters` = real votes, `vote_shares`, `p_null`, validation targets) from a PREP casilla CSV that
+a human downloads and whose column names a human confirms (`data/prep_columns.json` holds
+placeholder names). `tools/fit_prep_delay.py` fits the PREP delay (lognormal against gamma by AIC).
+`S8_calibrated` and `GET /sim/validation` appear once `data/profiles/calibrated.json` exists. The
+card compares votes cast, null rate, vote shares, turnout and the PREP delay with the real casilla,
+and states that queue waits and abandonment are **not** validated (no real data for them). Until a
+profile is built this report makes no claim about a real casilla; the tests use synthetic fixtures
+only.

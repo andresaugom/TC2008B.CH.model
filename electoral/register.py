@@ -25,11 +25,11 @@ REGISTER = [
     ),
     (
         "Vote",
-        "Bernoulli(p_A) (Categorical for several parties)",
+        "Bernoulli(p_A); Categorical(vote_shares) plus a null probability when calibrated",
         "Secret independent choice; the estimator of the class assumes i.i.d. votes.",
         "D",
         "Estimator coverage over replications",
-        ["p_vote_A", "parties", "reveal_tally"],
+        ["p_vote_A", "parties", "reveal_tally", "vote_shares", "p_null", "profile"],
     ),
     (
         "Verification service time",

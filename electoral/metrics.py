@@ -39,6 +39,8 @@ def election_result(model, force: bool = False) -> dict:
     if not (force or model.finished or model.tally_revealed or cfg.reveal_tally == "always"):
         return {"revealed": False}
     tally = model.tally()
+    if cfg.multi_party:
+        return _multiparty_result(model, tally)
     a, b = tally["A"], tally["B"]
     n = a + b
     out = {
@@ -72,6 +74,55 @@ def election_result(model, force: bool = False) -> dict:
         # Tie rule: equal counts give no winner
         "winner": None if a == b else cfg.parties[0] if a > b else cfg.parties[1],
         "tie": a == b,
+    }
+
+
+def wilson(k: int, n: int, z: float = Z95) -> list[float] | None:
+    """Wilson score interval for a proportion."""
+    if n == 0:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return [c - h, c + h]
+
+
+def _multiparty_result(model, tally: dict) -> dict:
+    """Per-party p_hat with Wilson intervals; winner by a z test on the top two (specs/03 4)."""
+    cfg = model.config
+    votes = {p: tally[p] for p in cfg.parties}
+    null = tally["null"]
+    valid = sum(votes.values())
+    out = {
+        "revealed": True,
+        "multi_party": True,
+        "parties": list(cfg.parties),
+        "votes": {**votes, "null": null},
+        "n": valid,
+        "n_total": valid + null,
+        "p_true": cfg.shares(),
+        "p_null_true": cfg.p_null,
+    }
+    if valid == 0:
+        return {**out, "p_hat": None, "ci95": None, "null_rate": None, "winner": None, "tie": True}
+    p_hat = {p: v / valid for p, v in votes.items()}
+    ranked = sorted(votes, key=lambda p: (-votes[p], p))
+    first, second = ranked[0], ranked[1]
+    p1, p2 = p_hat[first], p_hat[second]
+    var = (p1 + p2 - (p1 - p2) ** 2) / valid
+    z = (p1 - p2) / math.sqrt(var) if var > 0 else None
+    tie = votes[first] == votes[second]
+    return {
+        **out,
+        "p_hat": p_hat,
+        "ci95": {p: wilson(v, valid) for p, v in votes.items()},
+        "null_rate": null / (valid + null),
+        "null_ci95": wilson(null, valid + null),
+        "z_top_two": z,
+        "p_value_top_two": float(2 * stats.norm.sf(abs(z))) if z is not None else None,
+        "winner": None if tie else first,
+        "tie": tie,
     }
 
 
