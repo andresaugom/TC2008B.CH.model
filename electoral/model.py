@@ -225,6 +225,7 @@ class ElectionModel(mesa.Model):
         for inj in self._inject_at.pop(self.clock, []):
             if not self.finished:
                 self._apply_injection(inj["event"], inj.get("params") or {})
+        self.agency.after_assign()  # last: desk events must match the end-of-tick snapshot
 
     # ------------------------------------------------------------------ queues
 
@@ -384,6 +385,7 @@ class ElectionModel(mesa.Model):
         params = dict(params or {})
         self.injections.append({"tick": self.clock, "event": event, "params": params})
         self._apply_injection(event, params)
+        self.agency.after_assign()
         return self.events_since(first)
 
     def _apply_injection(self, event, params):
@@ -560,6 +562,8 @@ class ElectionModel(mesa.Model):
             "urn": A.ESPERANDO_URNA,
         }[stage]
         self._enqueue(stage, voter)
+        if self._quake_extras():
+            self._emit("requeued", voter, stage=stage)  # which queue the evacuee rejoined
 
     # ------------------------------------------------------------------ phase 1: completions
 

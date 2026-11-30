@@ -346,6 +346,9 @@ class Agency:
         if self.on:
             self._officials_tick(t)
         self._voters_tick(t)
+
+    def after_assign(self):
+        """End of tick: desk states are logged after assignment, so events match the snapshot."""
         if self.on:
             self._emit_desk_changes()
 
@@ -588,7 +591,7 @@ class Agency:
         targets = self.open_desks()
         for v in self.lane_members(desk.index):
             tgt = min(targets, key=lambda x: (len(self.lane_members(x.index)), x.index))
-            self.m._emit("jockey", v, from_desk=desk.index, to_desk=tgt.index)
+            self.m._emit("jockey", v, from_desk=desk.index, to_desk=tgt.index, lost_place=False)
             v.lane = tgt.index
 
     def _emit_desk_changes(self):
@@ -754,7 +757,7 @@ class Agency:
         q.append(v)  # a switch loses the place
         v.queued_at = self.m.clock
         self.counts["jockeys"] += 1
-        self.m._emit("jockey", v, from_desk=old, to_desk=best[1])
+        self.m._emit("jockey", v, from_desk=old, to_desk=best[1], lost_place=True)
         v.history.append(
             {
                 "t": self.m.clock,
