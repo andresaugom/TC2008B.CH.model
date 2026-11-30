@@ -75,6 +75,27 @@ def election_result(model, force: bool = False) -> dict:
     }
 
 
+def event_summary(model) -> dict:
+    """Counts and durations of the discrete random events and the earthquake (specs/02)."""
+    log = model.log
+    inc = [e for e in log if e["type"] == "incident"]
+    by = lambda k: [e for e in inc if e["kind"] == k]  # noqa: E731
+    quake = [e for e in log if e["type"] == "earthquake"]
+    return {
+        "absences": sum(1 for o in model.agency.officials if o.state == "AUSENTE"),
+        "list_stalls": len(by("list_stall")),
+        "list_stall_s": sum(e["duration_s"] for e in by("list_stall")),
+        "booth_incidents": len(by("booth")),
+        "booth_down_s": sum(e["duration_s"] for e in by("booth")),
+        "surges": sum(1 for e in log if e["type"] == "surge"),
+        "surge_voters": len(model.surge_voter_ids),
+        "earthquakes": len(quake),
+        "evacuated": sum(len(e["affected_voters"]) for e in quake),
+        "returned": sum(1 for e in log if e["type"] == "return"),
+        "injections": len(model.injections),
+    }
+
+
 def metrics(model) -> dict:
     cfg = model.config
     voters = model.voters
@@ -126,6 +147,7 @@ def metrics(model) -> dict:
         "clock_s": model.clock,
         "finished": model.finished,
         "agents": model.agency.summary(),
+        "events": event_summary(model),
         "counts": counts,
         "outcome_rates": rates,
         "time_in_station_s": {

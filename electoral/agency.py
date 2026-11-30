@@ -8,6 +8,7 @@ import math
 from collections import Counter
 
 import numpy as np
+from scipy import stats
 
 from . import agents as A
 from .bus import Bus
@@ -56,6 +57,7 @@ class Agency:
             BREAK_GRANTED=self._on_break_granted,
             BREAK_DENIED=lambda msg: None,
             REQUEST_HELP=self._on_request_help,
+            INCIDENT_REPORT=self._on_incident_report,
             OPEN_DESK=self._on_open_desk,
             CLOSE_DESK=self._on_close_desk,
             YIELD_OFFER=self._on_yield_offer,
@@ -84,18 +86,25 @@ class Agency:
             off = A.Official(m, i + 1, role, skill, "board" if i < 4 else "suplente")
             u_abs, u_late, e_late = (float(x) for x in m.rng_event_absence.random(3))
             u_slow, e_slow = (float(x) for x in m.rng_event_absence.random(2))
-            if absence:
+            if role in o["force_absent"]:
+                off.state = A.AUSENTE
+            elif absence:
                 pa = o["p_absent"][_group(role)]
                 if u_abs < pa:
                     off.state = A.AUSENTE
                 elif u_late < o["p_late"]:
                     off.state = A.LLEGANDO
-                    off.arrives_at = max(1, round(-math.log(1 - e_late) * o["late_mean_min"] * 60))
+                    off.arrives_at = max(
+                        1, round(float(stats.gamma.ppf(e_late, 2.0)) * o["late_mean_min"] / 2 * 60)
+                    )
                 else:
                     off.state = A.INSTALANDO
                 if role == "presidente" and u_slow < o["setup"]["p_slow"]:
                     self.setup_done = round(
-                        -math.log(1 - e_slow) * o["setup"]["remaining_mean_min"] * 60
+                        float(stats.gamma.ppf(e_slow, 2.0))
+                        * o["setup"]["remaining_mean_min"]
+                        / 2
+                        * 60
                     )
             else:
                 off.state = A.INSTALANDO
@@ -331,7 +340,7 @@ class Agency:
                 o.busy_ticks += 1
             elif o.present:
                 o.fatigue = max(0.0, o.fatigue - 1 / f["tau_down_s"])
-            if o.state == A.DESCANSO and t >= o.break_until:
+            if o.state in (A.DESCANSO, A.TRASLADO) and t >= o.break_until:
                 self._set_state(o, A.LIBRE)
             if o.state == A.INCIDENTE and t >= o.break_until:
                 self._set_state(o, A.LIBRE)
@@ -418,9 +427,74 @@ class Agency:
         self.counts["breaks"] += 1
         self._set_state(op, A.DESCANSO)
 
+    def estimate_wait(self, stage, position) -> float:
+        """Deterministic wait estimate used by decisions that need no perception noise."""
+        return position * self.es[stage] / self.n_active(stage)
+
+    def on_stall(self, dur):
+        """RE3: operators report the halted list; the presidente attends (O4, P5)."""
+        if not self.on:
+            return
+        pres = self._president()
+        if pres is None:
+            return
+        for d in self.m.verifiers:
+            if d.open and d.operator is not None and d.operator is not pres:
+                self.bus.send(d.operator, pres, "INCIDENT_REPORT", {"kind": "list_stall"})
+                break  # one report is enough; the rest see the same halt
+
+    def _on_incident_report(self, msg):
+        pres = self._president()
+        if pres is not None and pres.state == A.LIBRE:
+            pres.break_until = self.m.clock + int(self.m.rng_officials.integers(60, 181))
+            self._set_state(pres, A.INCIDENTE)
+
+    def on_booth_incident(self, booth, help_s):
+        """RE4: the booth asks for help; an escrutador walks over (TRASLADO) for ``help_s``."""
+        if not self.on:
+            return
+        pres = self._president()
+        if pres is None:
+            return
+        self.bus.send(
+            {"kind": "booth", "id": booth},
+            pres,
+            "REQUEST_HELP",
+            {"reason": "booth", "help_s": help_s},
+        )
+
+    def _dispatch_to_booth(self, help_s):
+        cands = [
+            d.operator
+            for d in self.m.verifiers
+            if d.operator is not None and d.operator.state == A.LIBRE and d.voter is None
+        ]
+        cands.sort(key=lambda o: (not o.role.startswith("escrutador"), o.official_id))
+        if not cands:
+            return
+        o = cands[0]
+        o.break_until = self.m.clock + help_s
+        self._set_state(o, A.TRASLADO)
+
+    def inject_absence(self, role):
+        """A mid-day absence: the official leaves and the replacement chain re-runs."""
+        for o in self.officials:
+            if o.role == role and o.present:
+                o.state = A.AUSENTE
+                self._compact()
+                self._bind_operators()
+                self._emit_official(o)
+                for x in self.officials:
+                    if x is not o and x.present:
+                        self._emit_official(x)
+                return
+
     def _on_request_help(self, msg):
         pres = self._president()
         if pres is None:
+            return
+        if msg["payload"].get("reason") == "booth":
+            self._dispatch_to_booth(int(msg["payload"].get("help_s", 180)))
             return
         if self.staff["adaptive"] and self._open_one_desk(pres):
             return
@@ -708,12 +782,12 @@ class Agency:
 
     # ------------------------------------------------------------------ earthquake hooks
 
-    def on_quake(self):
+    def on_quake(self, severity="strong"):
         if not self.on:
             return
         pres = self._president()
         if pres is not None:
-            self.bus.send(pres, "*", "EVACUATE", {"severity": "strong"})
+            self.bus.send(pres, "*", "EVACUATE", {"severity": severity})
         for o in self.officials:
             if o.present:
                 self._set_state(o, A.EVACUADO)

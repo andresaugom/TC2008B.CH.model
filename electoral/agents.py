@@ -115,6 +115,7 @@ class Server(mesa.Agent):
         self.kind = kind  # "verifier" | "booth" | "urn"
         self.index = index
         self.voter: Voter | None = None
+        self.blocked = False  # nominal-list stall (specs/02 RE3)
         self.open = True  # desks can be closed by adaptive staffing (specs/01 P3)
         self.operator = None  # Official operating this desk (verifiers, when officials enabled)
         self.busy_until = 0
@@ -126,6 +127,8 @@ class Server(mesa.Agent):
             return "busy"
         if not self.open:
             return "closed"
+        if self.blocked:
+            return "blocked"
         if self.operator is not None and not self.operator.available:
             return "away"
         return "idle"
@@ -135,6 +138,7 @@ class Server(mesa.Agent):
 AUSENTE, LLEGANDO, INSTALANDO = "AUSENTE", "LLEGANDO", "INSTALANDO"
 LIBRE, ATENDIENDO, DESCANSO = "LIBRE", "ATENDIENDO", "DESCANSO"
 INCIDENTE = "INCIDENTE"
+TRASLADO = "TRASLADO"
 BOARD_POSTS = ("presidente", "secretario", "escrutador_1", "escrutador_2")
 ROLES = (*BOARD_POSTS, "suplente_1", "suplente_2", "suplente_3")
 

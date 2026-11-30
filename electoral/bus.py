@@ -12,6 +12,8 @@ from collections import Counter
 def ref(agent) -> dict | str:
     if agent == "*":
         return "*"
+    if isinstance(agent, dict):  # a non-agent sender, e.g. {"kind": "booth", "id": 0}
+        return agent
     kind = "official" if hasattr(agent, "official_id") else "voter"
     return {"kind": kind, "id": agent.official_id if kind == "official" else agent.voter_id}
 

@@ -37,8 +37,15 @@ _S7 = {
     "arrivals": {"mode": "instants", "dist": "gamma"},
     "communication": {"enabled": True},
     "officials": {"enabled": True},
-    "random_events": {"absence": {"enabled": True}},
-    "staffing": {"adaptive": True, "min_open_desks": 2},
+    "staffing": {"adaptive": True, "min_open_desks": 2, "urn_requires_presidente": True},
+    "random_events": {
+        "absence": {"enabled": True},
+        "list_stall": {"rate_per_h": 0.2},
+        "booth": {"rate_per_h": 0.3},
+        "surge": {"rate_per_h": 0.2},
+    },
+    "earthquake_response": {"return_model": "utility", "resume_policy": "continue_stage"},
+    "p_earthquake_per_minute": 0.001,
     "agents": {
         "decision_model": "utility",
         "queue_discipline": "per_desk",
@@ -50,7 +57,30 @@ _S7 = {
     },
 }
 SCENARIOS["S7_full"] = {**_S7, "n_voters": 150}
-SCENARIOS["S7_demo"] = {**_S7, "n_voters": 100}
+# Deterministic demo: earthquake at minute 120 (queues are fullest then), a surge at 60,
+# a list stall at 90 and one absent official
+SCENARIOS["S7_demo"] = {
+    **_S7,
+    "n_voters": 160,
+    "p_earthquake_per_minute": 0.0,
+    "earthquake_at_min": 120,
+    "scheduled_events": [
+        {"at_min": 60, "event": "surge", "params": {"size": 14}},
+        {"at_min": 90, "event": "list_stall", "params": {"duration_s": 480}},
+    ],
+    "officials": {
+        "enabled": True,
+        "force_absent": ["escrutador_1"],
+        "p_late": 0.0,
+        "setup": {"p_slow": 0.0},
+    },
+    "random_events": {
+        "absence": {"enabled": True},
+        "list_stall": {"rate_per_h": 0.0},
+        "booth": {"rate_per_h": 0.0},
+        "surge": {"rate_per_h": 0.0},
+    },
+}
 
 
 def _deep_update(base: dict, over: dict) -> dict:

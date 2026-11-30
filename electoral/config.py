@@ -49,15 +49,16 @@ def _default_features() -> dict:
             "enabled": False,
             "cv_skill": 0.20,
             "p_absent": {
-                "presidente": 0.02,
-                "secretario": 0.02,
-                "escrutador": 0.03,
-                "suplente": 0.05,
+                "presidente": 0.05,
+                "secretario": 0.08,
+                "escrutador": 0.10,
+                "suplente": 0.15,
             },
-            "p_late": 0.05,
-            "late_mean_min": 20.0,
-            "setup": {"p_slow": 0.10, "remaining_mean_min": 10.0},
+            "p_late": 0.15,
+            "late_mean_min": 25.0,
+            "setup": {"p_slow": 0.20, "remaining_mean_min": 12.0},
             "recruit_after_s": 600,
+            "force_absent": [],  # roles that do not come (deterministic demos and tests)
             "fatigue": {
                 "tau_up_s": 14400,
                 "tau_down_s": 1800,
@@ -96,15 +97,15 @@ def _default_features() -> dict:
         "communication": {"enabled": False, "latency_ticks": 1},
         "random_events": {
             "absence": {"enabled": False},
-            "list_stall": {"rate_per_h": 0.0, "median_min": 4.0, "sigma": 0.6},
-            "booth": {"rate_per_h": 0.0, "mean_min": 6.0, "help_s": [60, 180]},
-            "surge": {"rate_per_h": 0.0, "base": 5, "poisson_mean": 8.0, "spread_s": 300},
+            "list_stall": {"rate_per_h": 0.0, "median_min": 8.0, "sigma": 0.6},
+            "booth": {"rate_per_h": 0.0, "mean_min": 12.0, "help_s": [120, 300]},
+            "surge": {"rate_per_h": 0.0, "base": 4, "poisson_mean": 8.0, "spread_s": 60},
         },
         "earthquake_response": {
             "return_model": "coin",
             "resume_policy": "restart",
-            "p_strong": 0.3,
-            "closure_min": {"minor": 10, "strong": 30},
+            "p_strong": 0.4,
+            "closure_min": {"minor": 8, "strong": 25},
         },
         "post_vote": {"enabled": False, "p_discrepancy": 0.05, "p_transcribe": 0.02},
         "prep": {"delay_source": "placeholder", "p_prep_fail": 0.02},
@@ -118,6 +119,16 @@ RETURN_MODELS = ("coin", "utility")
 RESUME_POLICIES = ("restart", "continue_stage")
 PREP_DELAY_SOURCES = ("placeholder", "fitted")
 SCHEMA_VERSION = 2
+ROLE_NAMES = (
+    "presidente",
+    "secretario",
+    "escrutador_1",
+    "escrutador_2",
+    "suplente_1",
+    "suplente_2",
+    "suplente_3",
+)
+SCHEDULABLE = ("surge", "list_stall", "booth_incident", "official_absence")
 
 
 def _deep_merge(base: dict, override: dict, path: str) -> dict:
@@ -187,6 +198,9 @@ class Config:
     p_earthquake_per_minute: float = 0.0
     closure_minutes: int = 20  # station stays closed this long
     p_return: float = 0.60  # each evacuee comes back with this probability
+    earthquake_at_min: float | None = None  # deterministic earthquake (demos, tests)
+    # deterministic events: [{"at_min": 90, "event": "surge", "params": {...}}, ...]
+    scheduled_events: list = field(default_factory=list)
     # --- gap-closing features (specs/): nested, validated, all off by default
     officials: dict = field(default_factory=lambda: _default_features()["officials"])
     staffing: dict = field(default_factory=lambda: _default_features()["staffing"])
@@ -300,6 +314,20 @@ class Config:
             isinstance(self.closure_minutes, int) and self.closure_minutes >= 1,
             "closure_minutes must be an integer >= 1",
         )
+        check(
+            self.earthquake_at_min is None
+            or (isinstance(self.earthquake_at_min, (int, float)) and self.earthquake_at_min >= 0),
+            "earthquake_at_min must be null or a number >= 0",
+        )
+        for ev in self.scheduled_events:
+            check(
+                isinstance(ev, dict)
+                and set(ev) <= {"at_min", "event", "params"}
+                and isinstance(ev.get("at_min"), (int, float))
+                and 0 <= ev["at_min"] <= self.open_duration_min
+                and ev.get("event") in SCHEDULABLE,
+                f"scheduled_events entries need at_min in [0, T] and event in {SCHEDULABLE}",
+            )
         check(len(self.parties) == 2, "parties must have exactly two names (A, B)")
         check(self.priority_tiebreak in TIEBREAKS, f"priority_tiebreak must be in {TIEBREAKS}")
         check(self.doc_check_stage in DOC_CHECK_STAGES, f"doc_check_stage in {DOC_CHECK_STAGES}")
@@ -349,6 +377,10 @@ class Config:
 
         o = self.officials
         flag("officials", o, "enabled")
+        check(
+            isinstance(o["force_absent"], list) and all(r in ROLE_NAMES for r in o["force_absent"]),
+            f"officials.force_absent must be a list of roles in {ROLE_NAMES}",
+        )
         num("officials", o, "cv_skill")
         for role, p in o["p_absent"].items():
             check(
@@ -414,6 +446,16 @@ class Config:
         flag("random_events.absence", re_["absence"], "enabled")
         for name in ("list_stall", "booth", "surge"):
             num(f"random_events.{name}", re_[name], "rate_per_h")
+        num("random_events.list_stall", re_["list_stall"], "median_min")
+        num("random_events.list_stall", re_["list_stall"], "sigma")
+        num("random_events.booth", re_["booth"], "mean_min")
+        hs = re_["booth"]["help_s"]
+        check(
+            isinstance(hs, list) and len(hs) == 2 and 0 <= hs[0] <= hs[1],
+            "random_events.booth.help_s must be [a, b] with 0 <= a <= b",
+        )
+        for key in ("base", "poisson_mean", "spread_s"):
+            num("random_events.surge", re_["surge"], key)
 
         er = self.earthquake_response
         check(

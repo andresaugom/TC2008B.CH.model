@@ -17,6 +17,8 @@ client can ask "what happened after seq N" and never miss a transient change. A 
 never in the log or the snapshot (ballot secrecy); only ``tally()`` exposes totals.
 """
 
+import bisect
+import math
 import random
 from collections import deque
 
@@ -35,7 +37,7 @@ N_STREAMS = 13  # 5 original + agency, officials, deliberation + 5 event streams
 
 
 class ElectionModel(mesa.Model):
-    def __init__(self, config: Config | None = None, seed: int | None = None):
+    def __init__(self, config: Config | None = None, seed: int | None = None, injections=None):
         if seed is None:
             seed = random.SystemRandom().randrange(2**32)
         super().__init__(rng=seed)
@@ -98,6 +100,25 @@ class ElectionModel(mesa.Model):
             minute = int(self.rng_events.geometric(cfg.p_earthquake_per_minute))
             if minute * TICKS_PER_MIN <= cfg.open_s:
                 self._quake_tick = minute * TICKS_PER_MIN
+        if cfg.earthquake_at_min is not None:
+            self._quake_tick = round(cfg.earthquake_at_min * TICKS_PER_MIN)
+        # severity is drawn at reset from its own stream (used by the utility response model)
+        self.quake_severity = (
+            "strong"
+            if self.rng_event_quake.random() < cfg.earthquake_response["p_strong"]
+            else "minor"
+        )
+
+        # discrete random events (specs/02): the whole day's calendar is drawn at reset
+        self.injections: list[dict] = []
+        self._inject_at: dict[int, list[dict]] = {}
+        for inj in injections or []:
+            self._inject_at.setdefault(int(inj["tick"]), []).append(inj)
+        self._calendar: dict[int, list[tuple[str, dict]]] = {}
+        self._stall_end = 0
+        self._booth_restore: dict[int, list[int]] = {}
+        self.surge_voter_ids: list[int] = []
+        self._build_calendar()
 
         self._tick()  # tick 0: arrivals at the very start of the day
 
@@ -118,8 +139,11 @@ class ElectionModel(mesa.Model):
         return np.sort(ticks)
 
     def _create_voters(self) -> list[Voter]:
-        cfg, n = self.config, self.config.n_voters
-        ticks = self._arrival_ticks_for_all()
+        return self._voters_from(self._arrival_ticks_for_all(), 1)
+
+    def _voters_from(self, ticks, start_id: int) -> list[Voter]:
+        """Voters with the given scheduled arrival ticks; attributes from rng_attrs."""
+        cfg, n = self.config, len(ticks)
         u = self.rng_attrs.random((n, 7))
         random_tiebreak = cfg.priority_tiebreak == "random"
         voters = []
@@ -131,9 +155,9 @@ class ElectionModel(mesa.Model):
                 "has_infant": u[i, 3] < cfg.p_infant,
                 "is_official": u[i, 4] < cfg.p_official,
                 "doc_valid": u[i, 5] < cfg.p_doc_valid,
-                "tiebreak": float(u[i, 6]) if random_tiebreak else i + 1,
+                "tiebreak": float(u[i, 6]) if random_tiebreak else start_id + i,
             }
-            voters.append(Voter(self, i + 1, int(ticks[i]), attrs))
+            voters.append(Voter(self, start_id + i, int(ticks[i]), attrs))
         return voters
 
     # ------------------------------------------------------------------ log
@@ -183,6 +207,9 @@ class ElectionModel(mesa.Model):
         self.agency.tick()
         self._assign()
         self._sample_and_check_close()
+        for inj in self._inject_at.pop(self.clock, []):
+            if not self.finished:
+                self._apply_injection(inj["event"], inj.get("params") or {})
 
     # ------------------------------------------------------------------ queues
 
@@ -222,28 +249,206 @@ class ElectionModel(mesa.Model):
         self.waits[stage].append(self.clock - voter.queued_at)
         return voter
 
+    # ------------------------------------------------------------------ random events (spec 02)
+
+    def _poisson_ticks(self, rng, rate_per_h) -> list[int]:
+        if rate_per_h <= 0:
+            return []
+        out, t = [], 0.0
+        while True:
+            t += float(rng.exponential(3600.0 / rate_per_h))
+            if t >= self.config.open_s:
+                return out
+            out.append(max(1, int(t)))
+
+    def _build_calendar(self):
+        """Each event type draws its whole schedule from its own stream: disabling one leaves
+        the others' ticks identical (paired ablations)."""
+        re_ = self.config.random_events
+        st = re_["list_stall"]
+        for tick in self._poisson_ticks(self.rng_event_stall, st["rate_per_h"]):
+            d = float(self.rng_event_stall.lognormal(math.log(st["median_min"] * 60), st["sigma"]))
+            self._calendar.setdefault(tick, []).append(
+                ("list_stall", {"duration_s": max(60, round(d))})
+            )
+        bo = re_["booth"]
+        for tick in self._poisson_ticks(self.rng_event_booth, bo["rate_per_h"]):
+            booth = int(self.rng_event_booth.integers(len(self.booths)))
+            dur = float(self.rng_event_booth.gamma(3.0, bo["mean_min"] * 60 / 3.0))
+            help_s = int(self.rng_event_booth.integers(bo["help_s"][0], bo["help_s"][1] + 1))
+            self._calendar.setdefault(tick, []).append(
+                (
+                    "booth_incident",
+                    {"booth": booth, "duration_s": max(60, round(dur)), "help_s": help_s},
+                )
+            )
+        for ev in self.config.scheduled_events:
+            tick, params = round(ev["at_min"] * TICKS_PER_MIN), dict(ev.get("params") or {})
+            if ev["event"] == "surge":
+                size = int(params.get("size", 12))
+                spread = int(params.get("spread_s", re_["surge"]["spread_s"]))
+                offs = self.rng_event_surge.integers(0, spread + 1, size)
+                ids = self._add_voters([tick + int(o) for o in offs], from_calendar=True)
+                self._calendar.setdefault(tick, []).append(("surge", {"voter_ids": ids}))
+            elif ev["event"] == "list_stall":
+                dur = int(params.get("duration_s", 480))
+                self._calendar.setdefault(tick, []).append(("list_stall", {"duration_s": dur}))
+            elif ev["event"] == "booth_incident":
+                params.setdefault("booth", 0)
+                params.setdefault("duration_s", 720)
+                self._calendar.setdefault(tick, []).append(("booth_incident", params))
+            else:
+                self._calendar.setdefault(tick, []).append((ev["event"], params))
+        su = re_["surge"]
+        res = self.config.arrival_resolution_s
+        for raw in self._poisson_ticks(self.rng_event_surge, su["rate_per_h"]):
+            tick = max(res, round(raw / res) * res)  # aligned, so no surge voter precedes it
+            size = su["base"] + int(self.rng_event_surge.poisson(su["poisson_mean"]))
+            offsets = self.rng_event_surge.integers(0, int(su["spread_s"]) + 1, size)
+            ids = self._add_voters([tick + int(o) for o in offsets], from_calendar=True)
+            self._calendar.setdefault(tick, []).append(("surge", {"voter_ids": ids}))
+
+    def _add_voters(self, ticks, from_calendar=False) -> list[int]:
+        """Create extra voters (a surge) hidden in EN_CAMINO until their arrival tick."""
+        res, cfg = self.config.arrival_resolution_s, self.config
+        last = (cfg.open_s // res) * res
+        ticks = np.sort(np.minimum((np.rint(np.asarray(ticks) / res) * res).astype(np.int64), last))
+        if not from_calendar:  # live injection: strictly in the future
+            ticks = np.maximum(ticks, self.clock + 1)
+        new = self._voters_from(ticks, len(self.voters) + 1)
+        self.agency.init_voter_attributes(new)
+        self.voters.extend(new)
+        for v in new:
+            if v.arrival_tick not in self._arrivals:
+                self._arrival_ticks.insert(
+                    max(
+                        bisect.bisect_left(self._arrival_ticks, v.arrival_tick), self._next_arrival
+                    ),
+                    v.arrival_tick,
+                )
+            self._arrivals.setdefault(v.arrival_tick, []).append(v)
+        ids = [v.voter_id for v in new]
+        self.surge_voter_ids.extend(ids)
+        return ids
+
+    def _fire(self, typ, params, injected=False):
+        extra = {"injected": True} if injected else {}
+        if typ == "surge":
+            ids = params["voter_ids"]
+            self._emit("surge", size=len(ids), voter_ids=ids, **extra)
+        elif typ == "list_stall":
+            dur = int(params["duration_s"])
+            self._stall_end = max(self._stall_end, self.clock + dur)
+            for d in self.verifiers:
+                d.blocked = True
+            self._emit("incident", kind="list_stall", duration_s=dur, **extra)
+            self.agency.on_stall(dur)
+        elif typ == "booth_incident":
+            idx, dur = int(params["booth"]) % len(self.booths), int(params["duration_s"])
+            booth = self.booths[idx]
+            if booth.open:
+                booth.open = False
+                self._booth_restore.setdefault(self.clock + dur, []).append(idx)
+                self._emit("booth_state", booth=idx, state="out")
+                self._emit("incident", kind="booth", booth=idx, duration_s=dur, **extra)
+                self.agency.on_booth_incident(idx, int(params.get("help_s", 180)))
+        elif typ == "earthquake":
+            self._earthquake(params.get("severity"))
+        elif typ == "official_absence":
+            self.agency.inject_absence(params.get("role", "escrutador_1"))
+
+    INJECTABLE = ("earthquake", "surge", "list_stall", "booth_incident", "official_absence")
+
+    def inject(self, event: str, params: dict | None = None) -> list[dict]:
+        """Add an event at the current tick (demos). Deterministic: recorded for replay."""
+        if event not in self.INJECTABLE:
+            raise ValueError(f"event must be one of {list(self.INJECTABLE)}")
+        if self.finished:
+            raise RuntimeError("the simulation is finished")
+        first = self.last_seq
+        params = dict(params or {})
+        self.injections.append({"tick": self.clock, "event": event, "params": params})
+        self._apply_injection(event, params)
+        return self.events_since(first)
+
+    def _apply_injection(self, event, params):
+        params = dict(params)
+        self._emit("injected", event=event, params=params)
+        if event == "surge":
+            size = int(params.get("size", 12))
+            spread = int(params.get("spread_s", self.config.random_events["surge"]["spread_s"]))
+            offsets = self.rng_attrs.integers(0, spread + 1, size)
+            ids = self._add_voters([self.clock + 1 + int(o) for o in offsets])
+            self._fire("surge", {"voter_ids": ids}, injected=True)
+        elif event == "list_stall":
+            self._fire("list_stall", {"duration_s": int(params.get("duration_s", 480))}, True)
+        elif event == "booth_incident":
+            self._fire(
+                "booth_incident",
+                {
+                    "booth": int(params.get("booth", 0)),
+                    "duration_s": int(params.get("duration_s", 720)),
+                    "help_s": int(params.get("help_s", 180)),
+                },
+                True,
+            )
+        else:
+            self._fire(event, params, True)
+
     # ------------------------------------------------------------------ phase 0: earthquake
 
     def _external_events(self):
         t = self.clock
         if t == self._quake_tick:
-            self._earthquake()
+            self._fire("earthquake", {})
         if t == self._reopen_tick:
             self.station_open = True
             self._emit("station_reopened")
+            if self._quake_extras():
+                self._emit("urn_opened")
+                self._emit("incident_resolved", kind="earthquake")
             self.agency.on_reopen()
         for voter in self._returns.pop(t, []):
             self._return(voter)
         for voter in self._retry_returns.pop(t, []):
             self._retry_return(voter)
+        for typ, params in self._calendar.pop(t, []):
+            self._fire(typ, params)
+        if t == self._stall_end and any(d.blocked for d in self.verifiers):
+            for d in self.verifiers:
+                d.blocked = False
+            self._emit("incident_resolved", kind="list_stall")
+        for idx in self._booth_restore.pop(t, []):
+            self.booths[idx].open = True
+            self._emit("booth_state", booth=idx, state="ok")
+            self._emit("incident_resolved", kind="booth", booth=idx)
 
-    def _earthquake(self):
-        """Evacuate: queues and servers are emptied and a vote being cast is voided."""
-        cfg = self.config
+    def _earthquake(self, severity=None):
+        """Evacuate: queues and servers are emptied and a vote being cast is voided.
+
+        Legacy model (``return_model: coin``): fixed closure, a coin per evacuee at evacuation.
+        Utility model (specs/02 7.3): severity sets the closure, the return is decided on return.
+        """
+        cfg, er = self.config, self.config.earthquake_response
+        utility = er["return_model"] == "utility"
+        severity = severity or self.quake_severity
+        if utility:
+            mean_s = er["closure_min"][severity] * TICKS_PER_MIN
+            closure = max(1, round(float(self.rng_event_quake.gamma(3.0, mean_s / 3.0))))
+        else:
+            closure = cfg.closure_minutes * TICKS_PER_MIN
         self.station_open = False
-        self.agency.on_quake()
+        self.agency.on_quake(severity)
         affected = self.inside()
-        self._emit("earthquake", affected_voters=[v.voter_id for v in affected])
+        extras = self._quake_extras()
+        self._emit(
+            "earthquake",
+            affected_voters=[v.voter_id for v in affected],
+            **({"severity": severity} if extras else {}),
+        )
+        if extras:  # new events only when a spec-02 feature is on (default logs stay identical)
+            self._emit("incident", kind="earthquake", duration_s=closure, severity=severity)
+            self._emit("urn_sealed")
         for stage, queue in self.queues.items():
             self.waits[stage].extend(self.clock - v.queued_at for v in queue)
             queue.clear()
@@ -252,28 +457,83 @@ class ElectionModel(mesa.Model):
         for voter in affected:
             voter.slot, voter.evacuated, voter.lane = None, True, None
             voter.vote = None  # a vote being cast is voided
-            will_return = bool(self.rng_decisions.random() < cfg.p_return)
-            if will_return:
+            if utility:
+                will_return = None  # decided on return, with information
                 voter.state = A.EVACUADO
-                back = self.clock + cfg.closure_minutes * TICKS_PER_MIN
-                back += int(self.rng_decisions.integers(1, 6)) * TICKS_PER_MIN
+                back = self.clock + closure + round(float(self.rng_event_quake.uniform(60, 300)))
                 self._returns.setdefault(back, []).append(voter)
             else:
-                voter.state = A.ABANDONO_SISMO
-                voter.t["exit"] = self.clock
+                will_return = bool(self.rng_decisions.random() < cfg.p_return)
+                if will_return:
+                    voter.state = A.EVACUADO
+                    back = self.clock + closure
+                    back += int(self.rng_decisions.integers(1, 6)) * TICKS_PER_MIN
+                    self._returns.setdefault(back, []).append(voter)
+                else:
+                    voter.state = A.ABANDONO_SISMO
+                    voter.t["exit"] = self.clock
             self._emit("evacuated", voter, will_return=will_return)
-        self._reopen_tick = self.clock + cfg.closure_minutes * TICKS_PER_MIN
+        self._reopen_tick = self.clock + closure
+
+    def _quake_extras(self) -> bool:
+        return (
+            self.config.earthquake_response["return_model"] == "utility"
+            or self.config.officials["enabled"]
+        )
+
+    A1 = (0.5, 0.8, 1.0, 0.6, 1.5)  # a0..a4 of the utility return model (placeholders)
+
+    def _return_probability(self, voter) -> float:
+        a0, a1, a2, a3, a4 = self.A1
+        w_min = self.agency.estimate_wait("verification", len(self.queues["verification"])) / 60
+        to_close = self.config.open_duration_min - self.clock / TICKS_PER_MIN
+        z = (
+            a0
+            + a1 * voter.stages_completed
+            + a2 * voter.civic
+            - a3 * w_min / 10
+            - a4 * (1.0 if to_close < 30 else 0.0)
+        )
+        return 1.0 / (1.0 + math.exp(-max(-50.0, min(50.0, z))))
 
     def _return(self, voter):
         """An evacuee comes back and decides again whether to queue."""
         self._emit("return", voter)
-        if self._decides_to_abandon(len(self.queues["verification"])):
+        er = self.config.earthquake_response
+        if er["return_model"] == "utility":
+            p = self._return_probability(voter)
+            stays = bool(self.rng_deliberation.random() < p)
+            voter.history.append(
+                {
+                    "t": self.clock,
+                    "rule": "V8",
+                    "inputs": {"p_return": round(p, 3)},
+                    "outcome": "return" if stays else "leave",
+                }
+            )
+            if stays and self.agency.utility:
+                stays = self.agency.decide_arrival(voter, len(self.queues["verification"]))
+            if not stays:
+                voter.t["exit"] = self.clock
+                voter.state = A.ABANDONO_SISMO
+                self._emit("abandon", voter, reason="return")
+                return
+        elif self._decides_to_abandon(len(self.queues["verification"])):
             voter.t["exit"] = self.clock
             voter.state = A.ABANDONO_SISMO
             self._emit("abandon", voter, reason="return")
             return
-        voter.state = A.ESPERANDO_VERIFICACION
-        self._enqueue("verification", voter)
+        stage = "verification"
+        if er["resume_policy"] == "continue_stage":
+            stage = (
+                "urn" if "booth_end" in voter.t else "booth" if "verif_end" in voter.t else stage
+            )
+        voter.state = {
+            "verification": A.ESPERANDO_VERIFICACION,
+            "booth": A.ESPERANDO_MAMPARA,
+            "urn": A.ESPERANDO_URNA,
+        }[stage]
+        self._enqueue(stage, voter)
 
     # ------------------------------------------------------------------ phase 1: completions
 
@@ -372,7 +632,7 @@ class ElectionModel(mesa.Model):
         self._assign_urns()
 
     def _free(self, servers):
-        return [s for s in servers if s.voter is None]
+        return [s for s in servers if s.voter is None and s.open]
 
     def _occupy(self, server, voter, stage):
         server.voter, voter.slot = voter, server.index
@@ -388,7 +648,9 @@ class ElectionModel(mesa.Model):
         queue = self.queues["verification"]
         random_choice = self.config.resources["verifiers"].get("choice") == "random_free"
         while queue:
-            free = [s for s in self._free(self.verifiers) if self.agency.can_serve(s)]
+            free = [
+                s for s in self._free(self.verifiers) if self.agency.can_serve(s) and not s.blocked
+            ]
             if not free:
                 return
             if self.agency.per_desk:

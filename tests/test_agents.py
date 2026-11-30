@@ -14,7 +14,7 @@ def s7(seed=1, **over):
 
 def all_voters_conserved(m):
     states = [v.state for v in m.voters]
-    assert len(states) == m.config.n_voters
+    assert len(states) == m.config.n_voters + len(m.surge_voter_ids)
     inside = sum(1 for v in m.voters if v.state in A.ZONE)
     queued = sum(len(q) for q in m.queues.values())
     serving = sum(1 for s in (*m.verifiers, *m.booths, *m.urns) if s.voter)
