@@ -6,7 +6,8 @@ from electoral.experiments import capacity_sweep
 
 def test_every_scenario_builds():
     for name in SCENARIOS:
-        assert scenario_config(name).n_voters == 200
+        if not name.startswith("S7"):
+            assert scenario_config(name).n_voters == 200
     assert scenario_config("S0_baseline").arrival_mode == "interarrival"
     assert scenario_config("S3_opening_rush").arrivals["dist"] == "gamma"
     with pytest.raises(ValueError):

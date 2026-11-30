@@ -125,6 +125,7 @@ def metrics(model) -> dict:
     return {
         "clock_s": model.clock,
         "finished": model.finished,
+        "agents": model.agency.summary(),
         "counts": counts,
         "outcome_rates": rates,
         "time_in_station_s": {

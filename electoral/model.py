@@ -24,6 +24,7 @@ import mesa
 import numpy as np
 
 from . import agents as A
+from .agency import Agency
 from .agents import Server, Voter
 from .config import TICKS_PER_MIN, Config
 
@@ -71,7 +72,10 @@ class ElectionModel(mesa.Model):
             for s, r in zip(STAGES, ("verifiers", "booths", "urn"), strict=True)
         }
 
+        self._retry_returns: dict[int, list[Voter]] = {}
+        self.agency = Agency(self)
         self.voters = self._create_voters()
+        self.agency.init_voter_attributes(self.voters)
         self._arrivals: dict[int, list[Voter]] = {}
         for v in self.voters:
             self._arrivals.setdefault(v.arrival_tick, []).append(v)
@@ -134,12 +138,12 @@ class ElectionModel(mesa.Model):
 
     # ------------------------------------------------------------------ log
 
-    def _emit(self, kind, voter=None, **extra):
+    def _emit(self, etype, /, voter=None, **extra):
         self.log.append(
             {
                 "seq": len(self.log) + 1,
                 "t": self.clock,
-                "type": kind,
+                "type": etype,
                 "voter_id": voter.voter_id if voter else None,
                 **extra,
             }
@@ -173,8 +177,10 @@ class ElectionModel(mesa.Model):
 
     def _tick(self):
         self._external_events()
+        self.agency.deliver()
         self._complete_services()
         self._process_arrivals()
+        self.agency.tick()
         self._assign()
         self._sample_and_check_close()
 
@@ -182,7 +188,34 @@ class ElectionModel(mesa.Model):
 
     def _enqueue(self, stage, voter):
         voter.queued_at = self.clock
+        if stage == "verification":
+            self.agency.choose_lane(voter)
         self.queues[stage].append(voter)
+
+    def schedule_retry(self, voter, tick):
+        self._retry_returns.setdefault(tick, []).append(voter)
+
+    def has_retry_pending(self) -> bool:
+        return bool(self._retry_returns)
+
+    def _retry_return(self, voter):
+        self._emit("retry_return", voter)
+        if not self.station_open or self.closed:
+            voter.t["exit"] = self.clock
+            voter.state = A.ABANDONO
+            self._emit("abandon", voter, reason="closed")
+            return
+        if self.agency.utility:
+            if not self.agency.decide_arrival(voter, len(self.queues["verification"])):
+                self.agency.leave_after_balk(voter)
+                return
+        elif self._decides_to_abandon(len(self.queues["verification"])):
+            voter.t["exit"] = self.clock
+            voter.state = A.ABANDONO
+            self._emit("abandon", voter, reason="queue")
+            return
+        voter.state = A.ESPERANDO_VERIFICACION
+        self._enqueue("verification", voter)
 
     def _dequeue(self, stage):
         voter = self.queues[stage].popleft()
@@ -198,13 +231,17 @@ class ElectionModel(mesa.Model):
         if t == self._reopen_tick:
             self.station_open = True
             self._emit("station_reopened")
+            self.agency.on_reopen()
         for voter in self._returns.pop(t, []):
             self._return(voter)
+        for voter in self._retry_returns.pop(t, []):
+            self._retry_return(voter)
 
     def _earthquake(self):
         """Evacuate: queues and servers are emptied and a vote being cast is voided."""
         cfg = self.config
         self.station_open = False
+        self.agency.on_quake()
         affected = self.inside()
         self._emit("earthquake", affected_voters=[v.voter_id for v in affected])
         for stage, queue in self.queues.items():
@@ -213,7 +250,7 @@ class ElectionModel(mesa.Model):
         for server in (*self.verifiers, *self.booths, *self.urns):
             server.voter = None
         for voter in affected:
-            voter.slot, voter.evacuated = None, True
+            voter.slot, voter.evacuated, voter.lane = None, True, None
             voter.vote = None  # a vote being cast is voided
             will_return = bool(self.rng_decisions.random() < cfg.p_return)
             if will_return:
@@ -249,6 +286,7 @@ class ElectionModel(mesa.Model):
     def _finish_verifier(self, server):
         voter, server.voter, voter.slot = server.voter, None, None
         voter.t["verif_end"] = self.clock
+        self.agency.desk_ended(server, self.clock - voter.t["verif_start"])
         self._emit("end_verification", voter, resource=server.index)
         if not voter.doc_valid and self.config.doc_check_stage == "verification":
             self._reject_document(voter)
@@ -300,7 +338,11 @@ class ElectionModel(mesa.Model):
             voter.state = A.ABANDONO
             self._emit("abandon", voter, reason="closed")
             return
-        if self._decides_to_abandon(len(self.queues["verification"])):
+        if self.agency.utility:
+            if not self.agency.decide_arrival(voter, len(self.queues["verification"])):
+                self.agency.leave_after_balk(voter)
+                return
+        elif self._decides_to_abandon(len(self.queues["verification"])):
             voter.t["exit"] = self.clock
             voter.state = A.ABANDONO
             self._emit("abandon", voter, reason="queue")
@@ -334,21 +376,43 @@ class ElectionModel(mesa.Model):
 
     def _occupy(self, server, voter, stage):
         server.voter, voter.slot = voter, server.index
-        server.busy_until = self.clock + self._service_ticks(stage)
+        ticks = self._service_ticks(stage)
+        if stage == "verification":
+            ticks = max(1, round(ticks * self.agency.service_scale(server)))
+            self.agency.desk_started(server)
+        else:
+            self.agency.observe(stage, ticks)
+        server.busy_until = self.clock + ticks
 
     def _assign_verifiers(self):
         queue = self.queues["verification"]
         random_choice = self.config.resources["verifiers"].get("choice") == "random_free"
         while queue:
-            free = self._free(self.verifiers)
+            free = [s for s in self._free(self.verifiers) if self.agency.can_serve(s)]
             if not free:
                 return
+            if self.agency.per_desk:
+                started = False
+                for server in free:
+                    lane = self.agency.lane_members(server.index)
+                    if lane:
+                        queue.remove(lane[0])
+                        self._start_verification(server, lane[0])
+                        started = True
+                if not started:
+                    return
+                continue
             server = free[int(self.rng_decisions.integers(len(free)))] if random_choice else free[0]
-            voter = self._dequeue("verification")
-            voter.t["verif_start"] = self.clock
-            voter.state = A.VERIFICANDO
-            self._occupy(server, voter, "verification")
-            self._emit("start_verification", voter, resource=server.index)
+            self._start_verification(server, self._dequeue("verification"))
+
+    def _start_verification(self, server, voter):
+        if self.agency.per_desk:  # lane members are removed from the queue by the caller
+            self.waits["verification"].append(self.clock - voter.queued_at)
+        voter.lane = None
+        voter.t["verif_start"] = self.clock
+        voter.state = A.VERIFICANDO
+        self._occupy(server, voter, "verification")
+        self._emit("start_verification", voter, resource=server.index)
 
     def _assign_booths(self):
         queue = self.queues["booth"]
@@ -367,6 +431,13 @@ class ElectionModel(mesa.Model):
 
     def _assign_urns(self):
         queue = self.queues["urn"]
+        pres = self.agency.posts["presidente"] if self.agency.on else None
+        if (
+            self.config.staffing["urn_requires_presidente"]
+            and pres is not None
+            and pres.state == "INCIDENTE"
+        ):
+            return  # the presidente operates the urn while handling an incident
         while queue and self._free(self.urns):
             voter = self._dequeue("urn")
             server = self._free(self.urns)[0]
@@ -392,7 +463,13 @@ class ElectionModel(mesa.Model):
             if self._next_arrival >= len(self._arrival_ticks):
                 self.closed = True
                 self._emit("close")
-        if self.closed and self.station_open and not self._returns and not self.inside_ids():
+        if (
+            self.closed
+            and self.station_open
+            and not self._returns
+            and not self._retry_returns
+            and not self.inside_ids()
+        ):
             self.finished = True
             self.running = False
 
@@ -429,6 +506,7 @@ class ElectionModel(mesa.Model):
         slot = lambda s: {  # noqa: E731
             "id": s.index,
             "state": s.state,
+            "busy_until": s.busy_until if s.voter else None,
             "voter": s.voter.voter_id if s.voter else None,
         }
         voters = []
@@ -440,6 +518,9 @@ class ElectionModel(mesa.Model):
                     "state": v.state,
                     "location": {"zone": A.ZONE[v.state], "index": index},
                     **v.flags(),
+                    "patience_s": round(v.patience_s),
+                    "retries_left": v.retries_left,
+                    **({"lane": v.lane} if v.lane is not None else {}),
                 }
             )
         return {
@@ -456,6 +537,8 @@ class ElectionModel(mesa.Model):
             },
             "voters": voters,
             "counters": self.counters(),
+            "phase": "voting",
+            **self.agency.snapshot(),
         }
 
     def tally(self) -> dict:

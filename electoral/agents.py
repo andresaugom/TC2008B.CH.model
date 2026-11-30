@@ -1,5 +1,7 @@
 """Agents. State and outcome codes are stable identifiers meant for the frontend."""
 
+from collections import deque
+
 import mesa
 
 # Voter states (SIMULATION_SPEC.md, 4.4)
@@ -14,6 +16,7 @@ FINALIZADO = "FINALIZADO"
 ABANDONO = "ABANDONO"
 DOCUMENTO_INVALIDO = "DOCUMENTO_INVALIDO"
 EVACUADO = "EVACUADO"  # evacuated by the earthquake, will come back
+FUERA_REINTENTO = "FUERA_REINTENTO"  # left after a balk/renege, will try again (specs/01 V6)
 ABANDONO_SISMO = "ABANDONO_SISMO"  # evacuated and left for good (or came back and left)
 
 TERMINAL = (FINALIZADO, ABANDONO, DOCUMENTO_INVALIDO, ABANDONO_SISMO)
@@ -64,6 +67,12 @@ class Voter(mesa.Agent):
         self.slot: int | None = None  # server index while being served
         self.queued_at = 0  # tick at which the voter joined the queue they are in
         self.evacuated = False
+        # autonomy attributes (specs/01 4.1); drawn from rng_voters_agency, never rng_attrs
+        self.patience_s = 1500.0
+        self.civic = 0.67
+        self.retries_left = 0
+        self.lane: int | None = None  # verification desk lane (agents.queue_discipline per_desk)
+        self.history: deque = deque(maxlen=20)  # last decisions, for the inspector
         # timestamps (ticks): arrival, verif_start, verif_end, booth_start, booth_end,
         # urn_start, urn_end, exit
         self.t: dict[str, int] = {}
@@ -75,6 +84,14 @@ class Voter(mesa.Agent):
     def priority_key(self):
         """Smaller sorts first: priority attributes (True first), then the tiebreak."""
         return (*(not getattr(self, a) for a in PRIORITY_ATTRIBUTES), self.tiebreak)
+
+    @property
+    def stages_completed(self) -> int:
+        return sum(k in self.t for k in ("verif_end", "booth_end"))
+
+    @property
+    def priority(self) -> bool:
+        return any(getattr(self, a) for a in PRIORITY_ATTRIBUTES)
 
     @property
     def time_in_station(self) -> int | None:
@@ -98,9 +115,66 @@ class Server(mesa.Agent):
         self.kind = kind  # "verifier" | "booth" | "urn"
         self.index = index
         self.voter: Voter | None = None
+        self.open = True  # desks can be closed by adaptive staffing (specs/01 P3)
+        self.operator = None  # Official operating this desk (verifiers, when officials enabled)
         self.busy_until = 0
         self.busy_ticks = 0
 
     @property
     def state(self) -> str:
-        return "idle" if self.voter is None else "busy"
+        if self.voter is not None:
+            return "busy"
+        if not self.open:
+            return "closed"
+        if self.operator is not None and not self.operator.available:
+            return "away"
+        return "idle"
+
+
+# Official states (specs/01 3.2)
+AUSENTE, LLEGANDO, INSTALANDO = "AUSENTE", "LLEGANDO", "INSTALANDO"
+LIBRE, ATENDIENDO, DESCANSO = "LIBRE", "ATENDIENDO", "DESCANSO"
+INCIDENTE = "INCIDENTE"
+BOARD_POSTS = ("presidente", "secretario", "escrutador_1", "escrutador_2")
+ROLES = (*BOARD_POSTS, "suplente_1", "suplente_2", "suplente_3")
+
+
+class Official(mesa.Agent):
+    """A member of the mesa directiva (or an elector recruited from the queue)."""
+
+    def __init__(self, model, official_id: int, role: str, skill: float, origin: str = "board"):
+        super().__init__(model)
+        self.official_id = official_id
+        self.role = role
+        self.base_role = role
+        self.origin = origin  # board | suplente | fila
+        self.skill = skill
+        self.state = AUSENTE
+        self.fatigue = 0.0
+        self.arrives_at = 0
+        self.break_until = 0
+        self.next_check = 0
+        self.busy_ticks = 0
+        self.breaks = 0
+        self.messages_sent = 0
+        self.desk: int | None = None
+        self.history: deque = deque(maxlen=20)
+
+    @property
+    def present(self) -> bool:
+        return self.state not in (AUSENTE, LLEGANDO)
+
+    @property
+    def available(self) -> bool:
+        """Can serve a desk right now."""
+        return self.state in (LIBRE, ATENDIENDO)
+
+    @property
+    def post(self) -> dict:
+        if self.state in (AUSENTE, LLEGANDO):
+            return {"kind": "none"}
+        if self.desk is not None:
+            return {"kind": "desk", "index": self.desk}
+        if self.role == "presidente":
+            return {"kind": "coordination"}
+        return {"kind": "none"}

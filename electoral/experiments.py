@@ -11,7 +11,7 @@ import sys
 
 import numpy as np
 
-from .config import Config
+from .config import FEATURE_SECTIONS, Config
 from .metrics import metrics
 from .model import ElectionModel
 
@@ -31,6 +31,36 @@ SCENARIOS: dict[str, dict] = {
     "S6_earthquake": {"p_earthquake_per_minute": 0.001},
 }
 
+# Everything of specs/01 on: officials with absences, per-desk lanes, adaptive staffing and the
+# autonomous voter rules. S7_demo is the same day, smaller, for the live demo.
+_S7 = {
+    "arrivals": {"mode": "instants", "dist": "gamma"},
+    "communication": {"enabled": True},
+    "officials": {"enabled": True},
+    "random_events": {"absence": {"enabled": True}},
+    "staffing": {"adaptive": True, "min_open_desks": 2},
+    "agents": {
+        "decision_model": "utility",
+        "queue_discipline": "per_desk",
+        "renege": True,
+        "courtesy": {"enabled": True},
+        "jockey": {"enabled": True},
+        "retry": {"enabled": True},
+        "notice_board": {"enabled": True},
+    },
+}
+SCENARIOS["S7_full"] = {**_S7, "n_voters": 150}
+SCENARIOS["S7_demo"] = {**_S7, "n_voters": 100}
+
+
+def _deep_update(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = (
+            _deep_update(out[k], v) if isinstance(out.get(k), dict) and isinstance(v, dict) else v
+        )
+    return out
+
 
 def scenario_config(name: str | None = None, overrides: dict | None = None) -> Config:
     """Scenario dict (or defaults) with ``overrides`` applied on top, key by key."""
@@ -41,6 +71,9 @@ def scenario_config(name: str | None = None, overrides: dict | None = None) -> C
         for k in ("arrivals", "resources"):
             if k in SCENARIOS[name] and k in (overrides or {}):
                 merged[k] = {**SCENARIOS[name][k], **overrides[k]}
+        for k in FEATURE_SECTIONS:
+            if k in SCENARIOS[name] and k in overrides:
+                merged[k] = _deep_update(SCENARIOS[name][k], overrides[k])
     return Config.from_dict(merged)
 
 

@@ -245,7 +245,7 @@ def test_snapshot_shape_and_locations():
     m = ElectionModel(scenario_config("S3_opening_rush"), seed=1)
     m.advance(3 * 3600)
     s = m.snapshot()
-    assert set(s) == {
+    assert set(s) >= {
         "clock_s",
         "open",
         "finished",
