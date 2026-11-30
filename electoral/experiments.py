@@ -36,6 +36,7 @@ SCENARIOS: dict[str, dict] = {
 _S7 = {
     "arrivals": {"mode": "instants", "dist": "gamma"},
     "communication": {"enabled": True},
+    "post_vote": {"enabled": True},
     "officials": {"enabled": True},
     "staffing": {"adaptive": True, "min_open_desks": 2, "urn_requires_presidente": True},
     "random_events": {
@@ -173,7 +174,142 @@ def capacity_sweep(
     return rows
 
 
+COMMANDS = (
+    "replicate",
+    "ablate",
+    "sweep",
+    "sensitivity",
+    "policies",
+    "figures",
+    "register",
+    "final",
+)
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] not in COMMANDS:
+        return legacy_main(argv)
+    p = argparse.ArgumentParser(prog="electoral.experiments")
+    p.add_argument("command", choices=COMMANDS)
+    p.add_argument("--scenario", default="S7_full", choices=sorted(SCENARIOS))
+    p.add_argument("--reps", type=int, default=30)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--events", choices=("all",), help="ablate: the random-event switches")
+    p.add_argument("--features", choices=("all",), help="ablate: the agent-feature switches")
+    p.add_argument("--pct", type=int, default=25)
+    p.add_argument("--workers", type=int, default=None)
+    p.add_argument("--out", default="results/final")
+    a = p.parse_args(argv)
+    from pathlib import Path
+
+    from . import study
+
+    out = Path(a.out)
+    if a.command == "register":
+        from .register import markdown
+
+        path = Path("docs/distributions.md")
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(markdown())
+        print(f"wrote {path}")
+    elif a.command == "replicate":
+        rows = study.run_arm(
+            study.make_config(a.scenario), study.seeds_for(a.reps, a.seed), a.workers
+        )
+        study.write_json(
+            {"scenario": a.scenario, "metrics": study.summarize(rows), "rows": rows},
+            out / f"replicate_{a.scenario}.json",
+        )
+    elif a.command == "ablate":
+        sw = {}
+        if a.events or not a.features:
+            sw.update(study.EVENT_SWITCHES)
+        if a.features:
+            sw = {} if not a.events else sw
+            sw.update(study.FEATURE_SWITCHES)
+        table = study.ablate(sw, a.scenario, a.reps, a.seed, a.workers)
+        study.write_json(table, out / "ablation.json")
+        study.ablation_csv(table, out / "ablation.csv")
+    elif a.command == "sweep":
+        write = study.write_json
+        write(
+            capacity_sweep(scenario_config(a.scenario), reps=a.reps, seed=a.seed),
+            out / "sweep.json",
+        )
+    elif a.command == "sensitivity":
+        study.write_json(
+            study.sensitivity(a.scenario, a.pct, a.reps, a.seed, a.workers),
+            out / "sensitivity.json",
+        )
+    elif a.command == "policies":
+        study.write_json(
+            study.policies("S7_demo", a.reps, a.seed, a.workers), out / "policies.json"
+        )
+    elif a.command == "figures":
+        make_figures(out, a.reps, a.seed)
+    elif a.command == "final":
+        for fname, sw in (
+            ("ablation_events", study.EVENT_SWITCHES),
+            ("ablation_features", study.FEATURE_SWITCHES),
+        ):
+            t = study.ablate(sw, a.scenario, a.reps, a.seed, a.workers)
+            study.write_json(t, out / f"{fname}.json")
+            study.ablation_csv(t, out / f"{fname}.csv")
+        study.write_json(
+            study.sensitivity(a.scenario, a.pct, max(10, a.reps // 2), a.seed, a.workers),
+            out / "sensitivity.json",
+        )
+        study.write_json(
+            study.policies("S7_demo", a.reps, a.seed, a.workers), out / "policies.json"
+        )
+        rep = study.run_arm(
+            study.make_config(a.scenario), study.seeds_for(a.reps, a.seed), a.workers
+        )
+        study.write_json(
+            {"metrics": study.summarize(rep), "rows": rep}, out / "replicate_S7_full.json"
+        )
+        make_figures(out, a.reps, a.seed)
+        from .register import markdown
+
+        Path("docs").mkdir(exist_ok=True)
+        Path("docs/distributions.md").write_text(markdown())
+    return 0
+
+
+def make_figures(out, reps: int, seed: int):
+    """F1-F5, F7-F10, F12 from results already in ``out`` plus a few fresh runs."""
+    from . import figures, study
+
+    fig_dir = out / "figures"
+    seeds = study.seeds_for(min(reps, 10), seed)
+    models = []
+    for s in seeds:
+        m = ElectionModel(scenario_config("S7_full"), seed=s)
+        m.run_to_end()
+        models.append(m)
+    figures.queue_series(models, fig_dir)
+    figures.distributions(models[0], fig_dir)
+    by_scenario = {}
+    for sc in ("S1_flat_day", "S3_opening_rush", "S7_full"):
+        by_scenario[sc] = study.run_arm(study.make_config(sc), seeds)
+    figures.utilization(by_scenario, fig_dir)
+    rep = out / "replicate_S7_full.json"
+    rows = figures.load(rep)["rows"] if rep.exists() else by_scenario["S7_full"]
+    figures.convergence(rows, 0.5, fig_dir)
+    for fname, name, title in (
+        ("ablation_events.json", "F7_event_ablation", "Random events: off minus full"),
+        ("ablation_features.json", "F9_feature_ablation", "Agent features: off minus full"),
+    ):
+        if (out / fname).exists():
+            figures.ablation(figures.load(out / fname), fig_dir, name, title)
+    if (out / "policies.json").exists():
+        figures.policies(figures.load(out / "policies.json"), fig_dir)
+    if (out / "sensitivity.json").exists():
+        figures.tornado(figures.load(out / "sensitivity.json"), fig_dir)
+
+
+def legacy_main(argv):
     p = argparse.ArgumentParser(description="Replicated runs of a scenario")
     p.add_argument("scenario", nargs="?", default="S3_opening_rush", choices=sorted(SCENARIOS))
     p.add_argument("--reps", type=int, default=30)

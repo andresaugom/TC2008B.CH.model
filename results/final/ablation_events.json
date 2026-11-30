@@ -1,0 +1,520 @@
+{
+  "scenario": "S7_full",
+  "reps": 30,
+  "seed": 1,
+  "outcomes": [
+    "time_in_station_all_mean_s",
+    "overrun_s",
+    "rate_abandoned",
+    "wait_verification_p90_s",
+    "voted_count",
+    "prep_delay_s"
+  ],
+  "full_mean": {
+    "time_in_station_all_mean_s": 861.5613758675114,
+    "overrun_s": 336.1,
+    "rate_abandoned": 0.28108468658680696,
+    "wait_verification_p90_s": 414.89333333333343,
+    "voted_count": 110.06666666666666,
+    "prep_delay_s": 2307.5
+  },
+  "switches": {
+    "absence": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": -1.6269864840148747,
+          "se": 11.384392201836526,
+          "ci95": [
+            -24.910682872875327,
+            21.656709904845577
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": -23.533333333333335,
+          "se": 36.42386906340254,
+          "ci95": [
+            -98.02851002296454,
+            50.96184335629788
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": -0.006933514392543098,
+          "se": 0.003365642042464287,
+          "ci95": [
+            -0.013817025262599111,
+            -5.00035224870847e-05
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": -11.933333333333376,
+          "se": 8.257643388370676,
+          "ci95": [
+            -28.822110365390216,
+            4.955443698723464
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 1.2,
+          "se": 0.4828078792603348,
+          "ci95": [
+            0.21254701388153618,
+            2.1874529861184637
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -24.533333333333335,
+          "se": 45.0787493154673,
+          "ci95": [
+            -116.72972766359635,
+            67.66306099692969
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": false
+    },
+    "list_stall": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": -0.6600362675779518,
+          "se": 7.078926595785148,
+          "ci95": [
+            -15.138066775759285,
+            13.81799424060338
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": -114.86666666666666,
+          "se": 77.3981605016692,
+          "ci95": [
+            -273.1636787712251,
+            43.430345437891745
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": -0.002571986755689324,
+          "se": 0.0033032000133142248,
+          "ci95": [
+            -0.009327789336812716,
+            0.004183815825434067
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": -14.163333333333338,
+          "se": 8.135057500497371,
+          "ci95": [
+            -30.801394073804538,
+            2.4747274071378627
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 0.5,
+          "se": 0.6246838280742277,
+          "ci95": [
+            -0.7776218821383398,
+            1.7776218821383398
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -20.766666666666666,
+          "se": 40.93821201597761,
+          "ci95": [
+            -104.49471137765728,
+            62.96137804432395
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": false
+    },
+    "booth_incident": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": -13.240904816196787,
+          "se": 9.116261313654585,
+          "ci95": [
+            -31.88575268031076,
+            5.403943047917183
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": 38.266666666666666,
+          "se": 88.74675235545155,
+          "ci95": [
+            -143.24082189371313,
+            219.77415522704644
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": -0.002966008222204723,
+          "se": 0.004572727962920793,
+          "ci95": [
+            -0.01231828699737942,
+            0.006386270552969975
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": -11.789999999999965,
+          "se": 7.5557945336333,
+          "ci95": [
+            -27.243334950051032,
+            3.6633349500511017
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 0.6333333333333333,
+          "se": 0.745073217621502,
+          "ci95": [
+            -0.8905124969053528,
+            2.157179163572019
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -17.1,
+          "se": 53.09506438520408,
+          "ci95": [
+            -125.69159953156378,
+            91.49159953156376
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": false
+    },
+    "surge": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": -30.08604253417819,
+          "se": 12.135649863121756,
+          "ci95": [
+            -54.90623336077849,
+            -5.265851707577895
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": -177.66666666666666,
+          "se": 86.02858831611054,
+          "ci95": [
+            -353.614885561607,
+            -1.718447771726261
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": -0.04441801992014029,
+          "se": 0.007525897274224775,
+          "ci95": [
+            -0.05981020810903051,
+            -0.029025831731250073
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": -48.00333333333333,
+          "se": 9.866022598580878,
+          "ci95": [
+            -68.18161520190206,
+            -27.825051464764602
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": -8.6,
+          "se": 1.288855859003386,
+          "ci95": [
+            -11.236006207270133,
+            -5.963993792729867
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -48.5,
+          "se": 50.59198405453885,
+          "ci95": [
+            -151.9722254426479,
+            54.9722254426479
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": true
+    },
+    "earthquake": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": 1.210110015093369,
+          "se": 11.218206436734645,
+          "ci95": [
+            -21.73369832088021,
+            24.153918351066952
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": 8.4,
+          "se": 34.08406106071877,
+          "ci95": [
+            -61.309732005643035,
+            78.10973200564304
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": -0.012071511027424214,
+          "se": 0.005029601603122705,
+          "ci95": [
+            -0.022358201314248934,
+            -0.0017848207405994944
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": -1.1133333333333744,
+          "se": 5.480290145295987,
+          "ci95": [
+            -12.321785185980465,
+            10.095118519313717
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 2.7,
+          "se": 0.9010211320827999,
+          "ci95": [
+            0.8572048724762924,
+            4.542795127523708
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -39.8,
+          "se": 29.70120938750575,
+          "ci95": [
+            -100.54579384651686,
+            20.945793846516864
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": false
+    },
+    "count_discrepancy": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -16.833333333333332,
+          "se": 12.915559833927253,
+          "ci95": [
+            -43.248619150419884,
+            9.581952483753216
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": false
+    },
+    "prep_failure": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": 0.0,
+          "se": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": false
+    }
+  }
+}

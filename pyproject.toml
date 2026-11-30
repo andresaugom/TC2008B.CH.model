@@ -7,6 +7,7 @@ dependencies = ["mesa>=3.0", "numpy>=1.26", "scipy>=1.11"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
+analysis = ["matplotlib>=3.8"]  # figures only; the API runtime does not need it
 
 [build-system]
 requires = ["hatchling"]

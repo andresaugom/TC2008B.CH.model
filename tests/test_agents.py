@@ -196,3 +196,18 @@ def test_default_run_has_no_agent_events():
     m.run_to_end()
     types = {e["type"] for e in m.log}
     assert not types & {"message", "official_state", "balk", "renege", "yield", "jockey"}
+
+
+def test_service_continues_while_closing():
+    """Regression: voters still queued after the arrival window closes must be served."""
+    m = ElectionModel(scenario_config("S7_full", {"agents": {"renege": False}}), seed=93810887)
+    m.advance(86_400)
+    assert m.finished and all(v.state in A.TERMINAL for v in m.voters)
+
+
+def test_officials_roles_are_unique():
+    for seed in range(1, 12):
+        m = s7(seed=seed)
+        m.run_to_end()
+        roles = [o.role for o in m.agency.officials if o.present]
+        assert len(roles) == len(set(roles))

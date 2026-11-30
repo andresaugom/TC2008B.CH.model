@@ -171,7 +171,8 @@ class Agency:
             self.posts[post] = off
             off.role = post
         else:
-            off.role = f"suplente_{len(self.suplentes()) + 1}"
+            taken = {int(o.role.split("_")[1]) for o in self.suplentes() if o is not off}
+            off.role = f"suplente_{next(k for k in range(1, 99) if k not in taken)}"
         self._bind_operators()
         self._emit_official(off)
         self._try_open()
@@ -208,6 +209,24 @@ class Agency:
             o.state = state
             self._emit_official(o)
 
+    def set_post_vote_state(self, who, state):
+        """Officials' states after the vote (specs/04 section 4)."""
+        if not self.on:
+            return
+        groups = {
+            "count": ("secretario", "escrutador_1", "escrutador_2"),
+            "acta": ("secretario", "presidente"),
+            "deliver": ("presidente",),
+            "all": tuple(A.BOARD_POSTS),
+        }[who]
+        for post in groups:
+            o = self.posts.get(post)
+            if o is not None and o.present:
+                self._set_state(o, state)
+        if who == "all":
+            for o in self.suplentes():
+                self._set_state(o, state)
+
     def _president(self):
         return self.posts["presidente"]
 
@@ -217,7 +236,7 @@ class Agency:
         if not self.on:
             return True
         return (
-            self.station_state == "open"
+            self.station_state in ("open", "closing")
             and desk.open
             and desk.operator is not None
             and desk.operator.available
@@ -352,16 +371,15 @@ class Agency:
             if t >= self.off["recruit_after_s"] and self.vacancies() and self.recruit_attempts < 5:
                 if self.next_recruit is None or t >= self.next_recruit:
                     self._recruit()
-        if self.station_state == "open":
-            if self.m.closed:
-                self.station_state = "closing"
-                self._emit_state("station")
-            else:
-                self._desk_rules(t)
-                if t >= self.next_review:
-                    self.next_review += self.staff["review_period_s"]
-                    self._review()
-        if self.station_state == "closing" and self.m.finished:
+        if self.station_state == "open" and self.m.closed:
+            self.station_state = "closing"
+            self._emit_state("station")
+        if self.station_state in ("open", "closing"):
+            self._desk_rules(t)
+            if t >= self.next_review:
+                self.next_review += self.staff["review_period_s"]
+                self._review()
+        if self.station_state == "closing" and self.m.voting_done:
             self.station_state = "closed"
             self._emit_state("station")
 

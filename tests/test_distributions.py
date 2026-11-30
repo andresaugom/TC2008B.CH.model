@@ -86,3 +86,24 @@ def test_uniform_int_is_the_baseline_randint():
 def test_bad_specs_rejected(spec):
     with pytest.raises(ValueError):
         make_distribution(spec)
+
+
+def test_lognormal_and_categorical():
+    import numpy as np
+    from scipy import stats
+
+    from electoral.distributions import Categorical, make_distribution
+
+    d = make_distribution({"dist": "lognormal", "median_min": 8, "sigma": 0.6}, lo=0.0)
+    x = d.sample(np.random.default_rng(1), 20000)
+    assert abs(np.median(x) - 8) < 0.2
+    assert abs(d.mean() - 8 * np.exp(0.18)) < 0.05  # mean = median * exp(sigma^2 / 2)
+    assert stats.kstest(x, stats.lognorm(0.6, scale=8).cdf).pvalue > 0.01
+    with pytest.raises(ValueError):
+        make_distribution({"dist": "lognormal", "median_min": 8, "sigma": 0})
+    c = Categorical([0.5, 0.3, 0.2])
+    y = c.sample(np.random.default_rng(2), 20000)
+    assert abs((y == 1).mean() - 0.3) < 0.02
+    assert abs(c.pdf(np.arange(3)).sum() - 1) < 1e-12 and abs(c.mean() - 0.7) < 1e-12
+    with pytest.raises(ValueError):
+        Categorical([0.5, 0.6])

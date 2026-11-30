@@ -1,0 +1,449 @@
+{
+  "scenario": "S7_full",
+  "reps": 30,
+  "seed": 1,
+  "outcomes": [
+    "time_in_station_all_mean_s",
+    "overrun_s",
+    "rate_abandoned",
+    "wait_verification_p90_s",
+    "voted_count",
+    "prep_delay_s"
+  ],
+  "full_mean": {
+    "time_in_station_all_mean_s": 861.5613758675114,
+    "overrun_s": 336.1,
+    "rate_abandoned": 0.28108468658680696,
+    "wait_verification_p90_s": 414.89333333333343,
+    "voted_count": 110.06666666666666,
+    "prep_delay_s": 2307.5
+  },
+  "switches": {
+    "reneging": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": 771.1397374789825,
+          "se": 100.30560041972173,
+          "ci95": [
+            565.9917502286492,
+            976.2877247293159
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": -29.166666666666668,
+          "se": 90.2172739191889,
+          "ci95": [
+            -213.68170951859742,
+            155.3483761852641
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": -0.14519815169310366,
+          "se": 0.0070505350397063165,
+          "ci95": [
+            -0.1596181149492063,
+            -0.130778188437001
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": 172.35333333333335,
+          "se": 19.165464470043265,
+          "ci95": [
+            133.15555729395973,
+            211.55110937270697
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 21.566666666666666,
+          "se": 1.4681940844901267,
+          "ci95": [
+            18.563872604663572,
+            24.56946072866976
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": 44.0,
+          "se": 45.9557508314548,
+          "ci95": [
+            -49.990063826955975,
+            137.99006382695597
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": true
+    },
+    "courtesy": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": 1.6997531541662056,
+          "se": 12.661420014718859,
+          "ci95": [
+            -24.195758371429086,
+            27.5952646797615
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": -75.73333333333333,
+          "se": 84.6874976636835,
+          "ci95": [
+            -248.9387138731429,
+            97.4720472064762
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": -0.0007374942036349446,
+          "se": 0.0037656527172200095,
+          "ci95": [
+            -0.008439118762870864,
+            0.0069641303556009755
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": -10.406666666666696,
+          "se": 8.581786290668001,
+          "ci95": [
+            -27.958390370788948,
+            7.145057037455556
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 0.16666666666666666,
+          "se": 0.5613680607381027,
+          "ci95": [
+            -0.9814599313014528,
+            1.3147932646347862
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": 14.3,
+          "se": 54.24877031288147,
+          "ci95": [
+            -96.65119309315376,
+            125.25119309315376
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": false
+    },
+    "jockeying": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": -17.571042350433387,
+          "se": 8.1110322200416,
+          "ci95": [
+            -34.15996587515589,
+            -0.9821188257108808
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": -111.63333333333334,
+          "se": 62.55503293575881,
+          "ci95": [
+            -239.57274095813477,
+            16.306074291468093
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": 0.009535838851712736,
+          "se": 0.004086368391841448,
+          "ci95": [
+            0.0011782770880444625,
+            0.01789340061538101
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": 30.143333333333356,
+          "se": 10.009616850904713,
+          "ci95": [
+            9.671368243472035,
+            50.61529842319467
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": -2.0,
+          "se": 0.5611974062089312,
+          "ci95": [
+            -3.1477775702664936,
+            -0.8522224297335064
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": 4.1,
+          "se": 50.65407473596099,
+          "ci95": [
+            -99.49921514479269,
+            107.69921514479267
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": true
+    },
+    "adaptive_staffing": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": 34.80024922245699,
+          "se": 13.13341217167961,
+          "ci95": [
+            7.939405346591414,
+            61.66109309832257
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": 14.5,
+          "se": 129.48911772498647,
+          "ci95": [
+            -250.33498190475353,
+            279.33498190475353
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": -0.014717072295627636,
+          "se": 0.010101343888609702,
+          "ci95": [
+            -0.03537664024198822,
+            0.005942495650732951
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": -33.52999999999999,
+          "se": 14.16081541096587,
+          "ci95": [
+            -62.492119435276976,
+            -4.567880564722994
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": 2.4,
+          "se": 1.630598226024009,
+          "ci95": [
+            -0.9349478262733046,
+            5.734947826273304
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -64.4,
+          "se": 42.59929846705292,
+          "ci95": [
+            -151.52534795887485,
+            22.725347958874835
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": true
+    },
+    "notice_board": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": -59.26436238880278,
+          "se": 16.32865944396597,
+          "ci95": [
+            -92.66022069989208,
+            -25.868504077713474
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": -69.26666666666667,
+          "se": 88.4833633734033,
+          "ci95": [
+            -250.23546427355018,
+            111.70213094021686
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": 0.027683019015499195,
+          "se": 0.00455795047405215,
+          "ci95": [
+            0.01836096359859493,
+            0.03700507443240346
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": -18.320000000000004,
+          "se": 9.262393871450572,
+          "ci95": [
+            -37.263722502999,
+            0.6237225029989908
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": -4.633333333333334,
+          "se": 0.7021859683158137,
+          "ci95": [
+            -6.069464890022491,
+            -3.1972017766441763
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -30.233333333333334,
+          "se": 63.68374958877518,
+          "ci95": [
+            -160.48122571445265,
+            100.014559047786
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": true
+    },
+    "retry": {
+      "outcomes": {
+        "time_in_station_all_mean_s": {
+          "n": 30,
+          "mean": -145.90483320157534,
+          "se": 14.713780299630088,
+          "ci95": [
+            -175.997892818207,
+            -115.81177358494368
+          ],
+          "excludes_zero": true,
+          "significant": true
+        },
+        "overrun_s": {
+          "n": 30,
+          "mean": -94.8,
+          "se": 82.36754466288956,
+          "ci95": [
+            -263.26054389423103,
+            73.66054389423105
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "rate_abandoned": {
+          "n": 30,
+          "mean": 0.009942868387208937,
+          "se": 0.004630117907809209,
+          "ci95": [
+            0.0004732139955880895,
+            0.019412522778829787
+          ],
+          "excludes_zero": true,
+          "significant": false
+        },
+        "wait_verification_p90_s": {
+          "n": 30,
+          "mean": 9.92333333333333,
+          "se": 8.458432075750007,
+          "ci95": [
+            -7.376102673956632,
+            27.222769340623294
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "voted_count": {
+          "n": 30,
+          "mean": -1.1666666666666667,
+          "se": 0.6998905223640475,
+          "ci95": [
+            -2.598103509253358,
+            0.2647701759200247
+          ],
+          "excludes_zero": false,
+          "significant": false
+        },
+        "prep_delay_s": {
+          "n": 30,
+          "mean": -18.966666666666665,
+          "se": 50.48704131751205,
+          "ci95": [
+            -122.22426011282083,
+            84.29092677948749
+          ],
+          "excludes_zero": false,
+          "significant": false
+        }
+      },
+      "significant_any": true
+    }
+  }
+}

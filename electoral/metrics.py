@@ -36,7 +36,7 @@ def stage_waits(model) -> dict[str, list[int]]:
 def election_result(model, force: bool = False) -> dict:
     """Sample proportion p_hat = n_A / n with SE, 95% CI (normal approximation) and z test."""
     cfg = model.config
-    if not (force or model.finished or cfg.reveal_tally == "always"):
+    if not (force or model.finished or model.tally_revealed or cfg.reveal_tally == "always"):
         return {"revealed": False}
     tally = model.tally()
     a, b = tally["A"], tally["B"]
@@ -91,7 +91,8 @@ def event_summary(model) -> dict:
         "surge_voters": len(model.surge_voter_ids),
         "earthquakes": len(quake),
         "evacuated": sum(len(e["affected_voters"]) for e in quake),
-        "returned": sum(1 for e in log if e["type"] == "return"),
+        "returned": sum(1 for e in log if e["type"] == "return")
+        - sum(1 for e in log if e["type"] == "abandon" and e["reason"] == "return"),
         "injections": len(model.injections),
     }
 
@@ -118,11 +119,11 @@ def metrics(model) -> dict:
     by_hour: dict[int, int] = {}
     for v in voted:
         by_hour[v.t["exit"] // 3600] = by_hour.get(v.t["exit"] // 3600, 0) + 1
-    hours = model.clock / 3600
+    hours = (model.voting_end if model.voting_end is not None else model.clock) / 3600
 
     servers = {"verification": model.verifiers, "booth": model.booths, "urn": model.urns}
     utilization = {
-        name: sum(s.busy_ticks for s in group) / (len(group) * samples)
+        name: sum(s.busy_ticks for s in group) / max(1, sum(s.open_ticks for s in group))
         for name, group in servers.items()
     }
     queues = {s: {"max": model.queue_max[s], "mean": model.queue_area[s] / samples} for s in STAGES}
@@ -148,6 +149,7 @@ def metrics(model) -> dict:
         "finished": model.finished,
         "agents": model.agency.summary(),
         "events": event_summary(model),
+        **({"post_vote": model.post.metrics()} if model.post else {}),
         "counts": counts,
         "outcome_rates": rates,
         "time_in_station_s": {

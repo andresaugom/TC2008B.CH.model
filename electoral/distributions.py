@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import integrate, stats
 
-KINDS = ("uniform", "uniform_int", "normal", "gamma", "beta", "exponential")
+KINDS = ("uniform", "uniform_int", "normal", "gamma", "beta", "exponential", "lognormal")
 
 
 class Distribution:
@@ -139,6 +139,7 @@ def make_distribution(spec: dict, lo: float = -math.inf, hi: float = math.inf) -
     ``gamma``               ``alpha``, ``scale_min``: Gamma(alpha, scale = 1/beta)
     ``beta``                ``alpha``, ``beta``, optional ``scale`` (support length)
     ``exponential``         ``scale_min`` (mean): hook for Poisson arrivals/service
+    ``lognormal``           ``median_min``, ``sigma``: log X ~ Normal(log median, sigma^2)
     ======================  =====================================================
 
     ``lo``/``hi`` truncate continuous distributions (rejected for ``uniform_int``).
@@ -176,7 +177,49 @@ def make_distribution(spec: dict, lo: float = -math.inf, hi: float = math.inf) -
         if spec["alpha"] <= 0 or spec["beta"] <= 0 or scale <= 0:
             raise ValueError("beta needs alpha, beta, scale > 0")
         return Continuous(stats.beta(spec["alpha"], spec["beta"], scale=scale), lo, hi, kind)
+    if kind == "lognormal":
+        _require(spec, kind, "median_min", "sigma")
+        if spec["median_min"] <= 0 or spec["sigma"] <= 0:
+            raise ValueError("lognormal needs median_min > 0 and sigma > 0")
+        frozen = stats.lognorm(spec["sigma"], scale=spec["median_min"])
+        return Continuous(frozen, lo, hi, kind)
     _require(spec, kind, "scale_min")
     if spec["scale_min"] <= 0:
         raise ValueError("exponential needs scale_min > 0")
     return Continuous(stats.expon(scale=spec["scale_min"]), lo, hi, kind)
+
+
+class Categorical:
+    """Finite categorical distribution on {0..k-1} (the vote of a multi-party election)."""
+
+    discrete = True
+
+    def __init__(self, probs):
+        p = np.asarray(probs, dtype=float)
+        if (
+            p.ndim != 1
+            or len(p) < 2
+            or (p < 0).any()
+            or not math.isclose(p.sum(), 1.0, abs_tol=1e-9)
+        ):
+            raise ValueError("categorical needs >= 2 non-negative probabilities summing to 1")
+        self.probs = p
+        self.lo, self.hi = 0, len(p) - 1
+
+    def pdf(self, x):  # probability mass function
+        x = np.asarray(x)
+        ok = (x >= 0) & (x <= self.hi) & (x == np.floor(x))
+        return np.where(ok, self.probs[np.clip(x.astype(int), 0, self.hi)], 0.0)
+
+    def cdf(self, x):
+        return np.cumsum(self.probs)[np.clip(np.floor(x).astype(int), 0, self.hi)]
+
+    def sample(self, rng, size=None):
+        return rng.choice(len(self.probs), size=size, p=self.probs)
+
+    def mean(self):
+        return float((np.arange(len(self.probs)) * self.probs).sum())
+
+    def var(self):
+        k = np.arange(len(self.probs))
+        return float(((k - self.mean()) ** 2 * self.probs).sum())

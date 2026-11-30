@@ -107,8 +107,8 @@ def _default_features() -> dict:
             "p_strong": 0.4,
             "closure_min": {"minor": 8, "strong": 25},
         },
-        "post_vote": {"enabled": False, "p_discrepancy": 0.05, "p_transcribe": 0.02},
-        "prep": {"delay_source": "placeholder", "p_prep_fail": 0.02},
+        "post_vote": {"enabled": False, "p_discrepancy": 0.12, "p_transcribe": 0.02},
+        "prep": {"delay_source": "placeholder", "p_prep_fail": 0.10},
     }
 
 

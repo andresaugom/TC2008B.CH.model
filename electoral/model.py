@@ -29,11 +29,13 @@ from . import agents as A
 from .agency import Agency
 from .agents import Server, Voter
 from .config import TICKS_PER_MIN, Config
+from .postvote import PostVote
 
 STAGES = ("verification", "booth", "urn")
 
 
-N_STREAMS = 13  # 5 original + agency, officials, deliberation + 5 event streams (spec 02)
+SERIES_PERIOD_S = 60  # metric sampling rate of the series
+N_STREAMS = 15  # 5 original + 3 agents + 5 events (spec 02) + count and PREP (spec 04)
 
 
 class ElectionModel(mesa.Model):
@@ -54,12 +56,18 @@ class ElectionModel(mesa.Model):
         (self.rng_voters_agency, self.rng_officials, self.rng_deliberation) = streams[5:8]
         (self.rng_event_absence, self.rng_event_stall) = streams[8:10]
         (self.rng_event_booth, self.rng_event_surge, self.rng_event_quake) = streams[10:13]
+        self.rng_count, self.rng_prep = streams[13:15]
 
         self.clock = 0
         self.running = True  # Mesa's flag; False once the station has finished
         self.closed = False  # no more arrivals will happen
         self.finished = False  # closed and the station is empty
         self.station_open = True  # False while closed by the earthquake
+        self.voting_done = False  # closed, the station is empty (the post-vote phases follow)
+        self.voting_end: int | None = None
+        self.tally_revealed = False
+        self.phase = "voting"
+        self.post = PostVote(self) if self.config.post_vote["enabled"] else None
         self.log: list[dict] = []
 
         self.verifiers = [
@@ -91,6 +99,8 @@ class ElectionModel(mesa.Model):
         self.collision_groups = 0
         self.tied_voters = 0
         self.waits = {s: [] for s in STAGES}  # time spent in each queue, per visit
+        self.series: list[dict] = []  # one point per minute, for the in-app charts
+        self.n_arrived = 0
 
         # earthquake: at most one per run, drawn once (geometric over minutes)
         self._quake_tick: int | None = None
@@ -120,6 +130,8 @@ class ElectionModel(mesa.Model):
         self.surge_voter_ids: list[int] = []
         self._build_calendar()
 
+        if self.post:
+            self._emit("phase", phase="voting")
         self._tick()  # tick 0: arrivals at the very start of the day
 
     # ------------------------------------------------------------------ generation
@@ -207,6 +219,8 @@ class ElectionModel(mesa.Model):
         self.agency.tick()
         self._assign()
         self._sample_and_check_close()
+        if self.post and self.voting_done and not self.finished:
+            self.post.tick()
         for inj in self._inject_at.pop(self.clock, []):
             if not self.finished:
                 self._apply_injection(inj["event"], inj.get("params") or {})
@@ -437,6 +451,11 @@ class ElectionModel(mesa.Model):
             closure = max(1, round(float(self.rng_event_quake.gamma(3.0, mean_s / 3.0))))
         else:
             closure = cfg.closure_minutes * TICKS_PER_MIN
+        if self.voting_done:  # during the count, acta or PREP: nobody to evacuate, tasks pause
+            if self.post and not self.post.done:
+                self.post.shift(closure)
+                self._emit("incident", kind="earthquake", duration_s=closure, severity=severity)
+            return
         self.station_open = False
         self.agency.on_quake(severity)
         affected = self.inside()
@@ -481,7 +500,13 @@ class ElectionModel(mesa.Model):
             or self.config.officials["enabled"]
         )
 
-    A1 = (0.5, 0.8, 1.0, 0.6, 1.5)  # a0..a4 of the utility return model (placeholders)
+    A1 = (
+        -0.5,
+        0.8,
+        1.0,
+        0.6,
+        1.5,
+    )  # a0..a4 (placeholders; a0 tuned so the mean return is ~0.6-0.7)
 
     def _return_probability(self, voter) -> float:
         a0, a1, a2, a3, a4 = self.A1
@@ -592,6 +617,7 @@ class ElectionModel(mesa.Model):
 
     def _arrive(self, voter):
         voter.t["arrival"] = self.clock
+        self.n_arrived += 1
         self._emit("arrival", voter, **voter.flags())
         if not self.station_open:
             voter.t["exit"] = self.clock
@@ -713,18 +739,27 @@ class ElectionModel(mesa.Model):
     # ------------------------------------------------------------------ phase 4: sampling
 
     def _sample_and_check_close(self):
+        if self.voting_done:
+            return  # the post-vote phases do not count as voting time in the indicators
         self.samples += 1
         for stage, q in self.queues.items():
             self.queue_area[stage] += len(q)
             self.queue_max[stage] = max(self.queue_max[stage], len(q))
         for server in (*self.verifiers, *self.booths, *self.urns):
+            if server.open:
+                server.open_ticks += 1
             if server.voter is not None:
                 server.busy_ticks += 1
 
+        if self.clock % SERIES_PERIOD_S == 0:
+            self._record_series()
         if not self.closed and self.clock >= self.config.open_s:
             if self._next_arrival >= len(self._arrival_ticks):
                 self.closed = True
                 self._emit("close")
+                if self.post:
+                    self.phase = "closing"
+                    self._emit("phase", phase="closing")
         if (
             self.closed
             and self.station_open
@@ -732,8 +767,32 @@ class ElectionModel(mesa.Model):
             and not self._retry_returns
             and not self.inside_ids()
         ):
-            self.finished = True
-            self.running = False
+            self.voting_done = True
+            self.voting_end = self.clock
+            if self.post is None:
+                self.finished = True
+                self.running = False
+            else:
+                self.post.start()
+
+    def phase_now(self) -> str:
+        if self.post is not None and self.voting_done:
+            return self.phase
+        if self.finished:
+            return "done"
+        if self.agency.on and self.agency.station_state == "installing":
+            return "installing"
+        return "closing" if self.closed else "voting"
+
+    def _record_series(self):
+        w = self.waits["verification"]
+        point = {"t": self.clock, "arrivals": self.n_arrived}
+        point["wait_p50"] = float(np.median(w)) if w else None
+        for stage, servers in self.servers.items():
+            point[f"queue_{stage}"] = len(self.queues[stage])
+            usable = [x for x in servers if x.open] or list(servers)
+            point[f"utilization_{stage}"] = sum(x.voter is not None for x in usable) / len(usable)
+        self.series.append(point)
 
     # ------------------------------------------------------------------ read side
 
@@ -799,7 +858,8 @@ class ElectionModel(mesa.Model):
             },
             "voters": voters,
             "counters": self.counters(),
-            "phase": "voting",
+            "phase": self.phase_now(),
+            "prep": dict(self.post.prep) if self.post else {"stage": None, "attempt": 0},
             **self.agency.snapshot(),
         }
 

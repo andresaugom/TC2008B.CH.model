@@ -120,6 +120,7 @@ class Server(mesa.Agent):
         self.operator = None  # Official operating this desk (verifiers, when officials enabled)
         self.busy_until = 0
         self.busy_ticks = 0
+        self.open_ticks = 0  # sampled ticks in which the server was open (utilization base)
 
     @property
     def state(self) -> str:
@@ -139,6 +140,7 @@ AUSENTE, LLEGANDO, INSTALANDO = "AUSENTE", "LLEGANDO", "INSTALANDO"
 LIBRE, ATENDIENDO, DESCANSO = "LIBRE", "ATENDIENDO", "DESCANSO"
 INCIDENTE = "INCIDENTE"
 TRASLADO = "TRASLADO"
+ESCRUTINIO, ACTA, ENTREGA, FIN = "ESCRUTINIO", "ACTA", "ENTREGA", "FIN"  # specs/04
 BOARD_POSTS = ("presidente", "secretario", "escrutador_1", "escrutador_2")
 ROLES = (*BOARD_POSTS, "suplente_1", "suplente_2", "suplente_3")
 
